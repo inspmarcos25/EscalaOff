@@ -84,6 +84,15 @@
   <!-- Toast -->
   <div id="toast" role="status" aria-live="polite" class="hidden items-center gap-gutter-md fixed left-1/2 -translate-x-1/2 bottom-24 z-40 max-w-[calc(100vw-32px)] px-gutter-lg py-gutter-sm rounded bg-light-inverse-surface dark:bg-dark-inverse-surface text-light-inverse-on-surface dark:text-dark-inverse-on-surface font-label text-label-lg shadow-lg"></div>
 
+  <!-- Calendário para escolher datas -->
+  <div id="datepicker" role="dialog" aria-modal="true" aria-labelledby="dp-label" class="hidden fixed inset-0 z-50 bg-black/40 items-end sm:items-center justify-center">
+    <div class="w-full max-w-md sm:max-w-sm rounded-t-xl sm:rounded-xl bg-light-surface-container-lowest dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant shadow-2xl px-page-margin pt-gutter-sm pb-gutter-lg grid grid-cols-1 gap-gutter-md" style="padding-bottom: calc(16px + env(safe-area-inset-bottom));">
+      <span class="sm:hidden mx-auto w-10 h-1 rounded-full bg-light-outline-variant dark:bg-dark-outline-variant" aria-hidden="true"></span>
+      <p id="dp-label" class="font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant text-center"></p>
+      <div id="dp-body" class="grid grid-cols-1 gap-gutter-md"></div>
+    </div>
+  </div>
+
   <!-- Janela para copiar conteúdo quando o download não é possível -->
   <div id="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" class="hidden fixed inset-0 z-50 bg-black/50 items-end sm:items-center justify-center p-page-margin">
     <div class="w-full max-w-md rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg grid grid-cols-1 gap-gutter-md">

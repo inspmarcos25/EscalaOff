@@ -373,6 +373,20 @@
       </button>`;
   }
 
+  // Campo de data com calendário próprio (substitui o seletor nativo do navegador)
+  function dateField(name, value, required) {
+    const v = value || '';
+    const shown = v ? E.formatBR(E.parseISO(v)) : 'Selecionar data';
+    return `
+      <span class="relative block">
+        <input type="hidden" name="${name}" value="${esc(v)}" ${required ? 'data-required="1"' : ''}>
+        <button type="button" data-action="open-date" aria-haspopup="dialog" class="${C.input} h-[42px] px-3 flex items-center justify-between gap-gutter-sm text-left border">
+          <span class="${v ? 'font-mono text-mono-md ' + C.strong : C.muted}" data-date-text>${shown}</span>
+          <span class="material-symbols-outlined text-[20px] ${C.primaryText}" aria-hidden="true">calendar_month</span>
+        </button>
+      </span>`;
+  }
+
   // Botões de editar/excluir usados nas listas
   function rowActions(kind, id, label) {
     return `
@@ -994,7 +1008,7 @@
           <label class="${C.label} col-span-2">Nome<input name="name" required maxlength="60" value="${esc(fe ? fe.name : '')}" class="${C.input}" placeholder="Ex.: João Souza"></label>
           <label class="${C.label}">Dias embarcado<input name="work" type="number" inputmode="numeric" min="1" max="120" value="${fe ? fe.work : 14}" required class="${C.input}"></label>
           <label class="${C.label}">Dias de folga<input name="off" type="number" inputmode="numeric" min="2" max="120" value="${fe ? fe.off : 14}" required class="${C.input}"></label>
-          <label class="${C.label} col-span-2">Data de um embarque da pessoa<input name="firstEmbark" type="date" required value="${esc(fe ? fe.firstEmbark : '')}" class="${C.input}"></label>
+          <label class="${C.label} col-span-2">Data de um embarque da pessoa${dateField('firstEmbark', esc(fe ? fe.firstEmbark : ''), true)}</label>
           ${formButtons('friends', fe, 'Adicionar', 'person_add', true)}
         </form>
       </details>
@@ -1064,7 +1078,7 @@
           </div>
           <label class="${C.label} col-span-2">Descrição<input name="desc" required maxlength="80" value="${esc(ed ? ed.desc : '')}" class="${C.input}" placeholder="Ex.: Passagem aérea"></label>
           <label class="${C.label}">Valor (R$)<input name="amount" type="text" inputmode="decimal" autocomplete="off" required value="${amountText}" class="${C.input}" placeholder="0,00"></label>
-          <label class="${C.label}">Data<input name="date" type="date" required value="${ed ? ed.date : E.toISO(defaultDate)}" class="${C.input}"></label>
+          <label class="${C.label}">Data${dateField('date', ed ? ed.date : E.toISO(defaultDate), true)}</label>
           ${formButtons('finances', ed, 'Adicionar', 'add', true)}
         </form>
       </article>
@@ -1105,7 +1119,7 @@
           <label class="${C.label}">Base<input name="base" maxlength="30" value="${esc(p.base)}" class="${C.input}" placeholder="Ex.: Santos"></label>
           <label class="${C.label}">Dias embarcado<input name="work" type="number" min="1" max="120" required value="${p.work}" class="${C.input}"></label>
           <label class="${C.label}">Dias de folga<input name="off" type="number" min="2" max="120" required value="${p.off}" class="${C.input}"></label>
-          <label class="${C.label} col-span-2">Data de um embarque (referência)<input name="firstEmbark" type="date" required value="${esc(p.firstEmbark)}" class="${C.input}"></label>
+          <label class="${C.label} col-span-2">Data de um embarque (referência)${dateField('firstEmbark', esc(p.firstEmbark), true)}</label>
           <button type="submit" class="${C.btnPrimary} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>Salvar</button>
         </form>
       </article>
@@ -1115,7 +1129,7 @@
         <ul class="grid grid-cols-1 gap-gutter-sm">${courses || emptyRow('Nenhum curso cadastrado.')}</ul>
         <form data-form="course" class="grid grid-cols-2 gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
           <label class="${C.label}">Curso<input name="name" required maxlength="40" value="${esc(ce ? ce.name : '')}" class="${C.input}" placeholder="Ex.: HUET"></label>
-          <label class="${C.label}">Vencimento<input name="expires" type="date" required value="${esc(ce ? ce.expires : '')}" class="${C.input}"></label>
+          <label class="${C.label}">Vencimento${dateField('expires', esc(ce ? ce.expires : ''), true)}</label>
           ${formButtons('courses', ce, 'Adicionar curso', 'add', false)}
         </form>
       </article>
@@ -1125,7 +1139,7 @@
         <ul class="grid grid-cols-1 gap-gutter-sm">${tasks || emptyRow('Nenhuma tarefa.')}</ul>
         <form data-form="task" class="grid grid-cols-2 gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
           <label class="${C.label} col-span-2">Tarefa<input name="title" required maxlength="80" value="${esc(te ? te.title : '')}" class="${C.input}" placeholder="Ex.: Renovar passaporte"></label>
-          <label class="${C.label}">Data (opcional)<input name="date" type="date" value="${esc(te ? te.date : '')}" class="${C.input}"></label>
+          <label class="${C.label}">Data (opcional)${dateField('date', esc(te ? te.date : ''), false)}</label>
           <label class="${C.label}">Prioridade
             <select name="priority" class="${C.input}">
               ${['alta', 'media', 'baixa'].map((v) => `<option value="${v}" ${(te ? te.priority : 'media') === v ? 'selected' : ''}>${PRIORITY[v].label}</option>`).join('')}
@@ -1343,12 +1357,157 @@
     if (first) setTimeout(() => first.focus({ preventScroll: true }), 300);
   }
 
+  // ---------- Calendário (seletor de data) ----------
+
+  const dp = { input: null, button: null, view: null, mode: 'days', required: false };
+
+  function openDatePicker(button) {
+    const input = button.parentElement.querySelector('input[type=hidden]');
+    dp.input = input;
+    dp.button = button;
+    dp.required = input.hasAttribute('data-required');
+    const base = input.value ? E.parseISO(input.value) : today();
+    dp.view = new Date(base.getFullYear(), base.getMonth(), 1);
+    dp.mode = 'days';
+    const label = button.closest('label');
+    $('#dp-label').textContent = label ? label.childNodes[0].textContent.trim() : 'Escolher data';
+    renderDatePicker();
+    const el = $('#datepicker');
+    el.classList.remove('hidden');
+    el.classList.add('flex');
+    setTimeout(() => { const f = el.querySelector('[data-dp-focus]') || el.querySelector('button'); if (f) f.focus(); }, 30);
+  }
+
+  function closeDatePicker(restoreFocus = true) {
+    const el = $('#datepicker');
+    el.classList.add('hidden');
+    el.classList.remove('flex');
+    if (restoreFocus && dp.button && dp.button.isConnected) dp.button.focus();
+  }
+
+  function setPickedDate(iso) {
+    dp.input.value = iso;
+    const txt = dp.button.querySelector('[data-date-text]');
+    txt.textContent = iso ? E.formatBR(E.parseISO(iso)) : 'Selecionar data';
+    txt.className = iso ? `font-mono text-mono-md ${C.strong}` : C.muted;
+    dp.input.dispatchEvent(new Event('change', { bubbles: true }));
+    closeDatePicker();
+  }
+
+  function renderDatePicker() {
+    const v = dp.view;
+    const y = v.getFullYear();
+    const mo = v.getMonth();
+    const sel = dp.input.value;
+    const t = today();
+    const btn = 'inline-flex items-center justify-center w-10 h-10 rounded-full text-light-on-surface dark:text-dark-on-surface hover:bg-light-surface-container dark:hover:bg-dark-surface-container-highest transition-colors duration-state-change';
+    let body;
+    if (dp.mode === 'days') {
+      const sched = mySched();
+      const cells = [];
+      for (let i = 0; i < new Date(y, mo, 1).getDay(); i++) cells.push('<span></span>');
+      const last = new Date(y, mo + 1, 0).getDate();
+      for (let d = 1; d <= last; d++) {
+        const date = new Date(y, mo, d);
+        const iso = E.toISO(date);
+        const st = E.getDayStatus(date, sched).type;
+        const isSel = iso === sel;
+        const isToday = iso === E.toISO(t);
+        const hol = E.holidayOn(date);
+        const cls = isSel
+          ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-semibold'
+          : `${hol ? 'text-light-error dark:text-dark-error' : C.strong} hover:bg-light-surface-container dark:hover:bg-dark-surface-container-highest ${isToday ? 'ring-1 ring-inset ring-light-primary dark:ring-dark-primary ' + C.primaryText + ' font-semibold' : ''}`;
+        cells.push(`<button type="button" data-action="dp-pick" data-date="${iso}" ${isSel || (!sel && isToday) ? 'data-dp-focus' : ''}
+          aria-label="${d} de ${E.MONTHS[mo].toLowerCase()} de ${y}, ${STATUS_NAME[st].toLowerCase()}${hol ? ', ' + esc(hol.name) : ''}" aria-pressed="${isSel}"
+          class="relative mx-auto w-10 h-10 rounded-full flex items-center justify-center font-mono text-mono-md tabular-nums transition-colors duration-state-change ${cls}">
+          ${d}
+          <span class="absolute bottom-[3px] left-1/2 -translate-x-1/2 w-1 h-1 rounded-full ${isSel ? 'bg-current' : STATUS[st].solid}" aria-hidden="true"></span>
+        </button>`);
+      }
+      body = `
+        <div class="grid grid-cols-7 gap-y-gutter-xs">
+          ${E.WEEKDAYS_SHORT.map((w) => `<span class="text-center font-label text-label-sm ${C.muted} py-gutter-xs">${w}</span>`).join('')}
+          ${cells.join('')}
+        </div>
+        <div class="flex flex-wrap items-center justify-center gap-gutter-md">
+          ${['EMBARCADO', 'FOLGA', 'HOTEL'].map((k) => `<span class="flex items-center gap-gutter-xs"><span class="w-1.5 h-1.5 rounded-full ${STATUS[k].solid}"></span><span class="font-label text-label-sm ${C.muted}">${STATUS_NAME[k]}</span></span>`).join('')}
+          <span class="flex items-center gap-gutter-xs"><span class="font-mono text-mono-sm text-light-error dark:text-dark-error">25</span><span class="font-label text-label-sm ${C.muted}">Feriado</span></span>
+        </div>`;
+    } else {
+      const selD = sel ? E.parseISO(sel) : null;
+      body = `<div class="grid grid-cols-3 gap-gutter-sm">${E.MONTHS_SHORT.map((m, i) => {
+        const active = selD && selD.getFullYear() === y && selD.getMonth() === i;
+        const cur = t.getFullYear() === y && t.getMonth() === i;
+        return `<button type="button" data-action="dp-month" data-month="${i}" ${active ? 'data-dp-focus' : ''} class="h-12 rounded-md font-label text-label-lg transition-colors duration-state-change ${active
+          ? 'bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary'
+          : `bg-light-surface-container-low dark:bg-dark-surface-container ${cur ? C.primaryText : C.strong} hover:bg-light-surface-container dark:hover:bg-dark-surface-container-highest`}">${m}</button>`;
+      }).join('')}</div>`;
+    }
+    const title = dp.mode === 'days' ? `${E.MONTHS[mo]} ${y}` : String(y);
+    $('#dp-body').innerHTML = `
+      <div class="flex items-center justify-between gap-gutter-sm">
+        <button type="button" data-action="dp-nav" data-delta="-1" aria-label="${dp.mode === 'days' ? 'Mês anterior' : 'Ano anterior'}" class="${btn}"><span class="material-symbols-outlined" aria-hidden="true">chevron_left</span></button>
+        <button type="button" data-action="dp-mode" aria-label="${dp.mode === 'days' ? 'Escolher mês e ano' : 'Voltar aos dias'}" class="inline-flex items-center gap-gutter-xs px-gutter-md h-10 rounded-full font-headline text-title-lg ${C.strong} hover:bg-light-surface-container dark:hover:bg-dark-surface-container-highest">
+          ${title}<span class="material-symbols-outlined text-[20px] ${C.muted}" aria-hidden="true">${dp.mode === 'days' ? 'expand_more' : 'expand_less'}</span>
+        </button>
+        <button type="button" data-action="dp-nav" data-delta="1" aria-label="${dp.mode === 'days' ? 'Próximo mês' : 'Próximo ano'}" class="${btn}"><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+      </div>
+      ${body}
+      <div class="grid ${dp.required ? 'grid-cols-2' : 'grid-cols-3'} gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
+        ${dp.required ? '' : `<button type="button" data-action="dp-clear" class="${C.btnOutline} px-gutter-sm">Limpar</button>`}
+        <button type="button" data-action="dp-close" class="${C.btnOutline} px-gutter-sm">Cancelar</button>
+        <button type="button" data-action="dp-pick" data-date="${E.toISO(t)}" class="${C.btnPrimary} px-gutter-sm">Hoje</button>
+      </div>`;
+  }
+
+  function datePickerAction(action, el) {
+    switch (action) {
+      case 'dp-pick': setPickedDate(el.dataset.date); return true;
+      case 'dp-clear': setPickedDate(''); return true;
+      case 'dp-close': closeDatePicker(); return true;
+      case 'dp-mode': dp.mode = dp.mode === 'days' ? 'months' : 'days'; renderDatePicker(); return true;
+      case 'dp-month': dp.view = new Date(dp.view.getFullYear(), Number(el.dataset.month), 1); dp.mode = 'days'; renderDatePicker(); return true;
+      case 'dp-nav': {
+        const d = Number(el.dataset.delta);
+        dp.view = dp.mode === 'days'
+          ? new Date(dp.view.getFullYear(), dp.view.getMonth() + d, 1)
+          : new Date(dp.view.getFullYear() + d, dp.view.getMonth(), 1);
+        renderDatePicker();
+        return true;
+      }
+      default: return false;
+    }
+  }
+
+  // Setas do teclado movem o foco entre os dias
+  document.addEventListener('keydown', (e) => {
+    if ($('#datepicker').classList.contains('hidden') || dp.mode !== 'days') return;
+    const cur = document.activeElement && document.activeElement.dataset && document.activeElement.dataset.date;
+    const step = { ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7 }[e.key];
+    if (!step || !cur || !document.activeElement.closest('#dp-body')) return;
+    e.preventDefault();
+    const next = E.addDays(E.parseISO(cur), step);
+    if (next.getMonth() !== dp.view.getMonth() || next.getFullYear() !== dp.view.getFullYear()) {
+      dp.view = new Date(next.getFullYear(), next.getMonth(), 1);
+      renderDatePicker();
+    }
+    const b = $(`#dp-body [data-action="dp-pick"][data-date="${E.toISO(next)}"]`);
+    if (b) b.focus();
+  });
+
   // ---------- Eventos ----------
 
   document.addEventListener('submit', (e) => {
     const form = e.target.closest('form[data-form]');
     if (!form) return;
     e.preventDefault();
+    const missing = form.querySelector('input[type=hidden][data-required]:not([value]), input[type=hidden][data-required][value=""]');
+    const empty = [...form.querySelectorAll('input[type=hidden][data-required]')].find((i) => !i.value) || missing;
+    if (empty) {
+      toast('Escolha a data');
+      openDatePicker(empty.parentElement.querySelector('[data-action=open-date]'));
+      return;
+    }
     const handler = FORMS[form.dataset.form];
     if (handler) handler(new FormData(form));
   });
@@ -1397,6 +1556,9 @@
       $('#btn-notifications').setAttribute('aria-expanded', 'false');
     }
     if (e.target.id === 'dialog') closeDialog();
+    if (e.target.id === 'datepicker') { closeDatePicker(); return; }
+    if (el && datePickerAction(el.dataset.action, el)) return;
+    if (el && el.dataset.action === 'open-date') { openDatePicker(el); return; }
     if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
 
     switch (el.dataset.action) {
@@ -1541,6 +1703,7 @@
 
   document.addEventListener('keydown', (e) => {
     if (e.key !== 'Escape') return;
+    if (!$('#datepicker').classList.contains('hidden')) { closeDatePicker(); return; }
     if (!$('#dialog').classList.contains('hidden')) { closeDialog(); return; }
     if (ui.editing) { ui.editing = null; rerender(); return; }
     if (!$('#notif-panel').classList.contains('hidden')) {
