@@ -930,6 +930,16 @@
     },
   };
 
+  // Confirmação em dois toques (confirm() é bloqueado em alguns navegadores embutidos).
+  function confirmTap(el, msg) {
+    if (el.dataset.armed === '1') return true;
+    const original = el.innerHTML;
+    el.dataset.armed = '1';
+    el.textContent = msg;
+    setTimeout(() => { if (el.isConnected) { el.dataset.armed = ''; el.innerHTML = original; } }, 3000);
+    return false;
+  }
+
   // ---------- Eventos ----------
 
   document.addEventListener('submit', (e) => {
@@ -1020,10 +1030,10 @@
         toast('Backup gerado');
         break;
       case 'load-demo':
-        if (confirm('Substituir seus dados pelos dados de exemplo?')) { state = demoState(); save(); rerender(); toast('Dados de exemplo carregados'); }
+        if (confirmTap(el, 'Toque de novo para substituir seus dados')) { state = demoState(); save(); rerender(); toast('Dados de exemplo carregados'); }
         break;
       case 'reset':
-        if (confirm('Apagar todos os dados deste dispositivo? Esta ação não pode ser desfeita.')) { state = emptyState(); save(); location.hash = '#mais'; rerender(); toast('Dados apagados'); }
+        if (confirmTap(el, 'Toque de novo para apagar tudo')) { state = emptyState(); save(); location.hash = '#mais'; rerender(); toast('Dados apagados'); }
         break;
       default:
         break;
