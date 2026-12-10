@@ -319,6 +319,9 @@
     if (currentRoute() === 'folgas') {
       $('#greeting').textContent = 'Escalas compartilhadas';
       $('#user-name').textContent = 'Comparador de Folgas';
+    } else if (currentRoute() === 'widget') {
+      $('#greeting').textContent = 'PWA & Atalhos';
+      $('#user-name').textContent = 'Widget de Contagem';
     } else {
       $('#greeting').textContent = h < 12 ? 'Bom dia,' : h < 18 ? 'Boa tarde,' : 'Boa noite,';
       $('#user-name').textContent = name;
@@ -1111,6 +1114,17 @@
     const tasks = [...pendingTasks(), ...state.tasks.filter((x) => x.done)].map((x) => taskRow(x, { deletable: true })).join('');
 
     return `
+      <a href="#widget" class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ${C.divider} p-gutter-lg flex items-center justify-between gap-gutter-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change">
+        <span class="flex items-center gap-gutter-md min-w-0">
+          <span class="material-symbols-outlined ${C.primaryText} text-[24px]" aria-hidden="true">widgets</span>
+          <span class="min-w-0">
+            <span class="block font-label text-label-lg ${C.strong}">Widget, instalação e atalhos</span>
+            <span class="block font-body text-body-sm ${C.muted}">Contagem na tela inicial e no ícone</span>
+          </span>
+        </span>
+        <span class="material-symbols-outlined ${C.muted}" aria-hidden="true">chevron_right</span>
+      </a>
+
       <article class="${C.card}">
         ${sectionHeader('Minha escala', 'O dia do desembarque já conta como 1º dia de folga; o último dia de folga é o dia de hotel.')}
         <form data-form="profile" class="grid grid-cols-2 gap-gutter-sm">
@@ -1166,11 +1180,318 @@
     `;
   }
 
+  // ---------- Tela: Widget de contagem (PWA e atalhos) ----------
+
+  const WIDGET_STYLES = {
+    minimalista: { label: 'Minimalista', desc: 'Foco no status atual' },
+    cards: { label: 'Moderno com cards', desc: 'Métricas lado a lado' },
+    contagem: { label: 'Contagem regressiva', desc: 'Número grande e barra' },
+    calendario: { label: 'Calendário compacto', desc: 'Próximos 7 dias' },
+  };
+
+  // Cores fixas do widget (independentes do tema do app)
+  const WT = {
+    dark: {
+      bg: 'bg-dark-surface-container-lowest', fg: 'text-dark-on-surface', muted: 'text-dark-on-surface-variant', line: 'border-dark-outline-variant', track: 'bg-dark-surface-container-high', tile: 'bg-dark-surface-container',
+      EMBARCADO: { chip: 'bg-dark-embarcado-container text-dark-on-embarcado-container', text: 'text-dark-embarcado', solid: 'bg-dark-embarcado' },
+      FOLGA: { chip: 'bg-dark-folga-container text-dark-on-folga-container', text: 'text-dark-folga', solid: 'bg-dark-folga' },
+      HOTEL: { chip: 'bg-dark-hotel-container text-dark-on-hotel-container', text: 'text-dark-hotel', solid: 'bg-dark-hotel' },
+    },
+    light: {
+      bg: 'bg-light-surface-container-lowest', fg: 'text-light-on-surface', muted: 'text-light-on-surface-variant', line: 'border-light-outline-variant', track: 'bg-light-surface-container', tile: 'bg-light-surface-container-low',
+      EMBARCADO: { chip: 'bg-light-embarcado-container text-light-on-embarcado-container', text: 'text-light-embarcado', solid: 'bg-light-embarcado' },
+      FOLGA: { chip: 'bg-light-folga-container text-light-on-folga-container', text: 'text-light-folga', solid: 'bg-light-folga' },
+      HOTEL: { chip: 'bg-light-hotel-container text-light-on-hotel-container', text: 'text-light-hotel', solid: 'bg-light-hotel' },
+    },
+  };
+
+  // Dados do widget a partir da escala de hoje
+  function widgetData() {
+    const p = state.profile;
+    const sched = mySched();
+    const t = today();
+    const s = E.cycleSummary(t, sched);
+    const type = s.info.type;
+    let days, caption, nextName, nextDate, progress;
+    if (type === 'EMBARCADO') {
+      days = s.daysToDisembark; caption = 'para desembarcar'; nextName = 'Desembarque'; nextDate = s.disembarkDate; progress = s.info.dayInPhase / p.work;
+    } else if (type === 'FOLGA') {
+      days = s.daysToEmbark; caption = 'para embarcar'; nextName = s.daysToHotel > 0 ? 'Hotel' : 'Embarque'; nextDate = s.daysToHotel > 0 ? s.hotelDate : s.embarkDate; progress = s.info.dayInPhase / p.off;
+    } else {
+      days = 1; caption = 'para embarcar'; nextName = 'Embarque'; nextDate = s.embarkDate; progress = 1;
+    }
+    const dayText = type === 'HOTEL' ? 'Hotel' : `Dia ${String(s.info.dayInPhase).padStart(2, '0')}/${s.info.phaseTotal}`;
+    return { p, sched, t, s, type, days, caption, nextName, nextDate, progress, dayText };
+  }
+
+  function widgetPreview(style, dark) {
+    const w = widgetData();
+    const c = dark ? WT.dark : WT.light;
+    const st = c[w.type];
+    const chip = `<span class="inline-flex items-center px-gutter-md py-[3px] rounded-full font-label text-label-sm ${st.chip}">${STATUS[w.type].label} • ${w.p.work}x${w.p.off}</span>`;
+    const dayInfo = `<span class="font-mono text-mono-sm ${c.muted}">${w.dayText}</span>`;
+    const big = (size) => `<span class="font-headline ${size} ${c.fg} tabular-nums">${plural(w.days, 'dia', 'dias')}</span>`;
+    const bar = `<div class="h-1.5 rounded-full ${c.track} overflow-hidden"><div class="h-full rounded-full ${st.solid}" style="width:${Math.round(w.progress * 100)}%"></div></div>`;
+    const footer = `<div class="flex items-center justify-between gap-gutter-sm pt-gutter-sm border-t ${c.line}">
+        <span class="font-body text-body-sm ${c.fg}">Próx. evento: ${w.nextName}</span>
+        <span class="font-mono text-mono-sm ${c.fg} tabular-nums">${E.formatShort(w.nextDate)}</span>
+      </div>`;
+    let inner;
+    if (style === 'cards') {
+      const tile = (label, date, cls) => {
+        const n = E.diffDays(w.t, date);
+        return `<div class="rounded ${c.tile} p-gutter-sm grid gap-[2px]">
+          <span class="font-label text-label-sm ${c.muted}">${label}</span>
+          <span class="font-headline text-title-lg ${cls} tabular-nums">${n}d</span>
+          <span class="font-mono text-[11px] ${c.muted}">${E.formatShort(date)}</span>
+        </div>`;
+      };
+      inner = `<div class="flex items-center justify-between">${chip}${dayInfo}</div>
+        <div class="grid grid-cols-3 gap-gutter-sm">
+          ${tile('Desemb.', w.s.disembarkDate, c.fg)}${tile('Hotel', w.s.hotelDate, c.HOTEL.text)}${tile('Embarque', w.s.embarkDate, c.fg)}
+        </div>`;
+    } else if (style === 'contagem') {
+      inner = `<div class="flex items-center justify-between">${chip}${dayInfo}</div>
+        <div class="flex items-baseline gap-gutter-sm">
+          <span class="font-headline text-[56px] leading-none ${st.text} tabular-nums">${w.days}</span>
+          <span class="font-body text-body-md ${c.muted}">${w.days === 1 ? 'dia' : 'dias'} ${w.caption}</span>
+        </div>
+        ${bar}
+        <div class="flex items-center justify-between font-body text-body-sm ${c.muted}"><span>${Math.round(w.progress * 100)}% do período</span><span class="font-mono">${E.formatShort(w.nextDate)}</span></div>`;
+    } else if (style === 'calendario') {
+      const cells = [];
+      for (let i = 0; i < 7; i++) {
+        const d = E.addDays(w.t, i);
+        const ty = E.getDayStatus(d, w.sched).type;
+        cells.push(`<div class="rounded flex flex-col items-center justify-center py-gutter-xs gap-[2px] ${c[ty].chip} ${i === 0 ? 'ring-2 ring-inset ' + (dark ? 'ring-dark-primary' : 'ring-light-primary') : ''}">
+          <span class="font-label text-[10px] opacity-80">${E.WEEKDAYS_SHORT[d.getDay()]}</span>
+          <span class="font-mono text-mono-sm tabular-nums">${String(d.getDate()).padStart(2, '0')}</span>
+        </div>`);
+      }
+      inner = `<div class="flex items-center justify-between">${chip}<span class="font-body text-body-sm ${c.fg}"><b class="font-headline">${w.days}</b> ${w.caption}</span></div>
+        <div class="grid grid-cols-7 gap-gutter-xs">${cells.join('')}</div>`;
+    } else {
+      inner = `<div class="flex items-center justify-between">${chip}${dayInfo}</div>
+        <div class="flex items-end justify-between gap-gutter-sm">${big('text-[40px] leading-none')}<span class="font-body text-body-sm ${c.fg} pb-gutter-xs">${w.caption}</span></div>
+        ${footer}`;
+    }
+    return `<div class="rounded-xl ${c.bg} p-gutter-lg grid grid-cols-1 gap-gutter-md shadow-lg border ${c.line}" aria-label="Prévia do widget">${inner}</div>`;
+  }
+
+  // Script para o app Scriptable (iPhone): widget real na tela inicial
+  function scriptableScript() {
+    const p = state.profile;
+    const cfg = { firstEmbark: p.firstEmbark, work: Number(p.work), off: Number(p.off), unit: p.unit || '', dark: !!(state.widget && state.widget.dark) };
+    return `// EscalaOff — widget de contagem para o app Scriptable (iPhone)
+// Gerado em ${E.formatBR(today())}. Se a sua escala mudar, gere o script de novo no EscalaOff.
+const CONFIG = ${JSON.stringify(cfg)};
+const APP_URL = "https://escalaoff.netlify.app/#inicio";
+
+const pad = (n) => String(n).padStart(2, "0");
+const parse = (s) => { const [y, m, d] = s.split("-").map(Number); return new Date(y, m - 1, d); };
+const day0 = (d) => new Date(d.getFullYear(), d.getMonth(), d.getDate());
+const diff = (a, b) => Math.round((Date.UTC(b.getFullYear(), b.getMonth(), b.getDate()) - Date.UTC(a.getFullYear(), a.getMonth(), a.getDate())) / 864e5);
+const add = (d, n) => { const x = day0(d); x.setDate(x.getDate() + n); return x; };
+const fmt = (d) => pad(d.getDate()) + "/" + pad(d.getMonth() + 1);
+
+function summary(today) {
+  const W = CONFIG.work, O = CONFIG.off, L = W + O;
+  const pos = ((diff(parse(CONFIG.firstEmbark), today) % L) + L) % L;
+  if (pos < W) return { type: "EMBARCADO", label: "EMBARCADO", day: "Dia " + pad(pos + 1) + "/" + W, days: W - pos, caption: "para desembarcar", next: "Desembarque", date: add(today, W - pos), progress: (pos + 1) / W };
+  if (pos === L - 1) return { type: "HOTEL", label: "HOTEL", day: "Pré-embarque", days: 1, caption: "para embarcar", next: "Embarque", date: add(today, 1), progress: 1 };
+  const toHotel = L - 1 - pos;
+  return { type: "FOLGA", label: "DE FOLGA", day: "Dia " + pad(pos - W + 1) + "/" + O, days: L - pos, caption: "para embarcar", next: toHotel > 0 ? "Hotel" : "Embarque", date: add(today, toHotel > 0 ? toHotel : L - pos), progress: (pos - W + 1) / O };
+}
+
+const s = summary(day0(new Date()));
+const C = CONFIG.dark
+  ? { bg: "#0A0C10", fg: "#E2E1ED", muted: "#C4C5D7", track: "#252836", EMBARCADO: "#60A5FA", FOLGA: "#4ADE80", HOTEL: "#FB923C" }
+  : { bg: "#FFFFFF", fg: "#1A1B23", muted: "#434655", track: "#E8ECF5", EMBARCADO: "#1D4ED8", FOLGA: "#15803D", HOTEL: "#C2410C" };
+const accent = new Color(C[s.type]);
+const family = config.widgetFamily || "medium";
+
+const w = new ListWidget();
+w.backgroundColor = new Color(C.bg);
+w.setPadding(14, 16, 14, 16);
+w.url = APP_URL;
+w.refreshAfterDate = add(new Date(), 1);
+
+const top = w.addStack();
+top.centerAlignContent();
+const chip = top.addText(s.label + " • " + CONFIG.work + "x" + CONFIG.off);
+chip.font = Font.boldSystemFont(10);
+chip.textColor = accent;
+top.addSpacer();
+if (family !== "small") {
+  const d = top.addText(s.day);
+  d.font = Font.mediumMonospacedSystemFont(10);
+  d.textColor = new Color(C.muted);
+}
+
+w.addSpacer();
+const big = w.addText(s.days + (s.days === 1 ? " dia" : " dias"));
+big.font = Font.boldRoundedSystemFont(family === "small" ? 30 : 36);
+big.textColor = new Color(C.fg);
+big.minimumScaleFactor = 0.6;
+const cap = w.addText(s.caption);
+cap.font = Font.systemFont(11);
+cap.textColor = new Color(C.muted);
+
+w.addSpacer(6);
+const barW = family === "small" ? 120 : 290;
+const dc = new DrawContext();
+dc.size = new Size(barW, 6);
+dc.opaque = false;
+dc.respectScreenScale = true;
+const track = new Path();
+track.addRoundedRect(new Rect(0, 0, barW, 6), 3, 3);
+dc.addPath(track);
+dc.setFillColor(new Color(C.track));
+dc.fillPath();
+const fill = new Path();
+fill.addRoundedRect(new Rect(0, 0, Math.max(6, barW * s.progress), 6), 3, 3);
+dc.addPath(fill);
+dc.setFillColor(accent);
+dc.fillPath();
+const bar = w.addImage(dc.getImage());
+bar.imageSize = new Size(barW, 6);
+
+w.addSpacer(6);
+const foot = w.addStack();
+const nx = foot.addText("Próx.: " + s.next);
+nx.font = Font.systemFont(10);
+nx.textColor = new Color(C.fg);
+foot.addSpacer();
+const dt = foot.addText(fmt(s.date));
+dt.font = Font.mediumMonospacedSystemFont(10);
+dt.textColor = new Color(C.fg);
+
+if (config.runsInWidget) Script.setWidget(w);
+else await w.presentMedium();
+Script.complete();
+`;
+  }
+
+  // Instalação (PWA)
+  let installPrompt = null;
+  window.addEventListener('beforeinstallprompt', (e) => { e.preventDefault(); installPrompt = e; if (currentRoute() === 'widget') rerender(); });
+  window.addEventListener('appinstalled', () => { installPrompt = null; toast('App instalado'); if (currentRoute() === 'widget') rerender(); });
+  const isStandalone = () => (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || window.navigator.standalone === true;
+  const isIOS = () => /iphone|ipad|ipod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+  const PUBLIC_URL = 'https://escalaoff.netlify.app/';
+
+  // Contador no ícone do app (Badging API)
+  function updateAppBadge() {
+    try {
+      if (!('setAppBadge' in navigator)) return;
+      if (state.widget && state.widget.badge) navigator.setAppBadge(widgetData().days).catch(() => {});
+      else navigator.clearAppBadge().catch(() => {});
+    } catch (e) {}
+  }
+
+  function viewWidget() {
+    const wcfg = Object.assign({ style: 'minimalista', dark: true, badge: false }, state.widget || {});
+    const styleBtns = Object.entries(WIDGET_STYLES).map(([key, s]) => {
+      const on = wcfg.style === key;
+      return `<button type="button" data-action="widget-style" data-style="${key}" aria-pressed="${on}" class="text-left rounded-md p-gutter-md grid gap-gutter-xs border transition-colors duration-state-change ${on
+        ? 'border-light-primary dark:border-dark-primary bg-light-embarcado-container dark:bg-dark-embarcado-container text-light-on-embarcado-container dark:text-dark-on-embarcado-container ring-1 ring-light-primary dark:ring-dark-primary'
+        : 'border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container hover:bg-light-surface-container dark:hover:bg-dark-surface-container-high'}">
+        <span class="font-label text-label-lg ${on ? '' : C.strong}">${s.label}</span>
+        <span class="font-body text-body-sm ${on ? 'opacity-80' : C.muted}">${s.desc}</span>
+      </button>`;
+    }).join('');
+
+    let installBtn;
+    if (isStandalone()) {
+      installBtn = `<div class="${C.row} justify-center"><span class="material-symbols-outlined ${STATUS.FOLGA.text}" aria-hidden="true">check_circle</span><span class="font-label text-label-lg ${C.strong}">App já instalado neste aparelho</span></div>`;
+    } else if (viewer()) {
+      installBtn = `<a href="${PUBLIC_URL}" target="_blank" rel="noopener" class="${C.btnPrimary} h-12"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">open_in_new</span>Abrir escalaoff.netlify.app para instalar</a>`;
+    } else {
+      installBtn = `<button type="button" data-action="install-pwa" class="${C.btnPrimary} h-12"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>Instalar aplicativo (PWA)</button>`;
+    }
+
+    const badgeSupported = 'setAppBadge' in navigator;
+    return `
+      <article class="rounded-lg bg-light-surface-container dark:bg-dark-surface-container-low border ${C.divider} p-gutter-lg grid grid-cols-1 gap-gutter-md">
+        <header class="flex items-center justify-between gap-gutter-sm">
+          <span class="font-label text-label-md ${C.muted}">Prévia na tela inicial</span>
+          <button type="button" data-action="widget-dark" class="inline-flex items-center gap-gutter-xs h-8 px-gutter-md rounded-full border ${C.divider} bg-light-surface-container-lowest dark:bg-dark-surface-container-high ${C.strong} font-label text-label-md">
+            <span class="material-symbols-outlined text-[16px]" aria-hidden="true">contrast</span>${wcfg.dark ? 'Widget Escuro' : 'Widget Claro'}
+          </button>
+        </header>
+        ${widgetPreview(wcfg.style, wcfg.dark)}
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Estilo do widget', '')}
+        <div class="grid grid-cols-2 gap-gutter-sm">${styleBtns}</div>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Instalação PWA e widgets', 'Atalhos rápidos e contador no ícone',
+          `<span class="material-symbols-outlined ${C.primaryText} text-[22px]" aria-hidden="true">install_mobile</span>`)}
+        <p class="font-body text-body-md ${C.muted}">Instale o EscalaOff como app para abrir direto da tela inicial, em tela cheia e mesmo sem internet. No Android, segure o ícone para ver os atalhos (Escala, Folgas, Finanças e Widget).</p>
+        ${installBtn}
+        <label class="${C.row} cursor-pointer">
+          <span class="min-w-0">
+            <span class="block font-label text-label-lg ${C.strong}">Contador no ícone do app</span>
+            <span class="block font-body text-body-sm ${C.muted}">${badgeSupported ? `Mostra ${plural(widgetData().days, 'dia', 'dias')} na bolinha do ícone (atualiza ao abrir o app)` : 'Disponível no app instalado (Android, ou iPhone com iOS 16.4+)'}</span>
+          </span>
+          <input type="checkbox" data-action="widget-badge" ${wcfg.badge ? 'checked' : ''} class="w-5 h-5 rounded-sm border-light-outline dark:border-dark-outline text-light-primary focus:ring-light-primary shrink-0">
+        </label>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Widget na tela inicial do iPhone', 'Widget real, usando o app gratuito Scriptable',
+          `<span class="material-symbols-outlined ${C.primaryText} text-[22px]" aria-hidden="true">widgets</span>`)}
+        <ol class="grid grid-cols-1 gap-gutter-sm font-body text-body-md ${C.strong} list-decimal pl-gutter-xl">
+          <li>Instale o app <b>Scriptable</b> pela App Store (gratuito).</li>
+          <li>Toque em <b>Copiar script</b> abaixo.</li>
+          <li>No Scriptable, toque em <b>+</b>, cole o script e dê o nome <b>EscalaOff</b>.</li>
+          <li>Na tela inicial, segure num espaço vazio → <b>+</b> → <b>Scriptable</b> → escolha o tamanho pequeno ou médio.</li>
+          <li>Segure o widget → <b>Editar widget</b> → em <b>Script</b>, escolha <b>EscalaOff</b>.</li>
+        </ol>
+        <button type="button" data-action="copy-scriptable" class="${C.btnPrimary}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">content_copy</span>Copiar script</button>
+        <p class="font-body text-body-sm ${C.muted}">O widget se atualiza sozinho todo dia e abre o EscalaOff ao ser tocado. Usa a cor ${wcfg.dark ? 'escura' : 'clara'} escolhida acima. Se mudar sua escala ou regime, copie o script de novo.</p>
+        <p class="font-body text-body-sm ${C.muted} pt-gutter-sm border-t ${C.divider}"><b class="${C.strong}">Android:</b> widgets na tela inicial ainda exigem um app nativo. Por enquanto, use os atalhos do ícone e o contador.</p>
+      </article>
+    `;
+  }
+
+  function copyText(text, okMsg) {
+    const fallback = () => openTextDialog('Script do widget', 'Selecione todo o texto, copie e cole no Scriptable.', text);
+    try {
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(() => toast(okMsg)).catch(fallback);
+      } else fallback();
+    } catch (e) { fallback(); }
+  }
+
+  function widgetAction(action, el) {
+    state.widget = Object.assign({ style: 'minimalista', dark: true, badge: false }, state.widget || {});
+    switch (action) {
+      case 'widget-style': state.widget.style = el.dataset.style; save(); rerender(); return true;
+      case 'widget-dark': state.widget.dark = !state.widget.dark; save(); rerender(); return true;
+      case 'copy-scriptable': copyText(scriptableScript(), 'Script copiado. Cole no Scriptable'); return true;
+      case 'install-pwa':
+        if (installPrompt) {
+          installPrompt.prompt();
+          installPrompt.userChoice.then(() => { installPrompt = null; rerender(); }).catch(() => {});
+        } else if (isIOS()) {
+          openTextDialog('Instalar no iPhone', 'No Safari: toque em Compartilhar (quadrado com seta) → "Adicionar à Tela de Início" → Adicionar.', PUBLIC_URL);
+        } else {
+          openTextDialog('Instalar o app', 'No Chrome: menu ⋮ → "Instalar app" ou "Adicionar à tela inicial". No computador, use o ícone de instalar na barra de endereço.', PUBLIC_URL);
+        }
+        return true;
+      default: return false;
+    }
+  }
+
   // ---------- Rotas ----------
 
-  const ROUTES = { inicio: viewInicio, escala: viewEscala, folgas: viewFolgas, financas: viewFinancas, mais: viewMais };
+  const ROUTES = { inicio: viewInicio, escala: viewEscala, folgas: viewFolgas, financas: viewFinancas, mais: viewMais, widget: viewWidget };
   const ALIASES = { dashboard: 'inicio', comparador: 'folgas', '': 'inicio' };
-  const TITLES = { inicio: 'Início', escala: 'Escala', folgas: 'Folgas', financas: 'Finanças', mais: 'Mais' };
+  const TITLES = { inicio: 'Início', escala: 'Escala', folgas: 'Folgas', financas: 'Finanças', mais: 'Mais', widget: 'Widget' };
 
   function currentRoute() {
     const h = location.hash.replace(/^#/, '');
@@ -1184,7 +1505,7 @@
     $('#view').innerHTML = ROUTES[route]();
     document.title = `${TITLES[route]} — EscalaOff`;
     document.querySelectorAll('.nav-link').forEach((a) => {
-      const active = a.dataset.route === route;
+      const active = a.dataset.route === (route === 'widget' ? 'mais' : route);
       a.className = `nav-link flex flex-col items-center justify-center gap-gutter-xs ${active
         ? 'text-light-primary dark:text-dark-primary'
         : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'}`;
@@ -1192,6 +1513,7 @@
       a.querySelector('.material-symbols-outlined').style.fontVariationSettings = active ? "'FILL' 1" : '';
     });
     renderHeader();
+    updateAppBadge();
     if (!$('#notif-panel').classList.contains('hidden')) renderNotifications();
     window.scrollTo(0, keepScroll ? y : 0);
   }
@@ -1530,6 +1852,11 @@
       const id = el.dataset.id;
       ui.compareSel = el.checked ? [...new Set([...ui.compareSel, id])] : ui.compareSel.filter((x) => x !== id);
       rerender();
+    } else if (el.dataset.action === 'widget-badge') {
+      state.widget = Object.assign({ style: 'minimalista', dark: true }, state.widget || {}, { badge: el.checked });
+      save();
+      updateAppBadge();
+      toast(el.checked ? ('setAppBadge' in navigator ? 'Contador ativado no ícone' : 'Ativado: aparece quando o app estiver instalado') : 'Contador desativado');
     } else if (el.dataset.action === 'compare-min') {
       ui.compareMin = Number(el.value) || 5;
       rerender();
@@ -1559,6 +1886,7 @@
     if (e.target.id === 'datepicker') { closeDatePicker(); return; }
     if (el && datePickerAction(el.dataset.action, el)) return;
     if (el && el.dataset.action === 'open-date') { openDatePicker(el); return; }
+    if (el && el.tagName !== 'INPUT' && widgetAction(el.dataset.action, el)) return;
     if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
 
     switch (el.dataset.action) {
