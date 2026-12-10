@@ -6,7 +6,7 @@ App web (mobile-first, PT-BR) para quem trabalha embarcado: mostra o status do c
 
 - **Início**: status atual (Embarcado / De folga / Hotel), contagem regressiva, progresso do ciclo, datas de desembarque, hotel e próximo embarque, projeção de 14 dias, saldo do mês, curso mais próximo do vencimento, tarefas e feriados.
 - **Escala**: calendário mensal colorido por status, feriados nacionais (inclusive os móveis, como Carnaval e Corpus Christi), resumo do mês e eventos.
-- **Folgas**: linha do tempo de 28 dias comparando sua escala com a de amigos e períodos de folga em comum.
+- **Folgas (Comparador)**: escolha os participantes, o período (mês, trimestre ou ano) e o mínimo de dias; o calendário compartilhado mostra dias com todos de folga, parcial ou ninguém livre, e os melhores períodos para viajar viram um evento `.ics` com um toque.
 - **Finanças**: entradas e saídas por mês, com saldo.
 - **Mais**: configuração da escala (regime livre, ex.: 14x14, 21x21, 28x28, 14x21), cursos e certificações com alerta de vencimento, tarefas, exportação `.ics` (Google Agenda, Outlook, Apple), backup e restauração em JSON.
 - Tema claro e escuro, notificações (cursos vencendo, tarefas atrasadas ou de prioridade alta, hotel próximo).
@@ -30,6 +30,10 @@ O ciclo tem `dias embarcado + dias de folga`. A partir de uma data de embarque d
 | `embarcado` | Folga: o dia do desembarque já conta como 1º dia de folga |
 | `embarcado … ciclo-2` | Folga |
 | `ciclo-1` | Hotel (véspera do próximo embarque) |
+
+## No ar
+
+- Site: https://escalaoff.netlify.app — no celular, use "Adicionar à tela inicial" para instalar como app (funciona offline).
 
 ## Como rodar
 

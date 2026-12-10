@@ -253,7 +253,24 @@
     return lines.join('\r\n') + '\r\n';
   }
 
+  /** Um evento de dia inteiro (.ics), ex.: folga em comum. `end` é o último dia (inclusivo). */
+  function buildEventICS(start, end, summary, now) {
+    const stamp = utcStamp(now || new Date());
+    return [
+      'BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//EscalaOff//Escala Offshore//PT-BR', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH',
+      'BEGIN:VEVENT',
+      `UID:${ymd(start)}-${ymd(end)}-comum@escalaoff`,
+      `DTSTAMP:${stamp}`,
+      `DTSTART;VALUE=DATE:${ymd(start)}`,
+      `DTEND;VALUE=DATE:${ymd(addDays(end, 1))}`,
+      `SUMMARY:${icsEscape(summary)}`,
+      'END:VEVENT',
+      'END:VCALENDAR',
+    ].join('\r\n') + '\r\n';
+  }
+
   return {
+    buildEventICS,
     MONTHS,
     MONTHS_SHORT,
     WEEKDAYS_SHORT,

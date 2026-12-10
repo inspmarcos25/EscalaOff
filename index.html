@@ -8,6 +8,11 @@
   <meta name="claude:search" content="App móvel de escala de trabalho offshore embarcado: mostra se a pessoa está embarcada, de folga ou no hotel, com contagem regressiva para desembarque e embarque. Inclui calendário mensal colorido com feriados, comparação de folgas com amigos, controle financeiro mensal, cursos com vencimento e tarefas. Visual em cartões azul, verde e laranja, com tema claro e escuro.">
   <link rel="icon" href="icon.svg" type="image/svg+xml">
   <link rel="manifest" href="manifest.webmanifest">
+  <link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-title" content="EscalaOff">
+  <meta name="apple-mobile-web-app-status-bar-style" content="default">
   <script>
     // Aplica o tema salvo antes da renderização para evitar "flash".
     try {
@@ -94,5 +99,11 @@
 
   <script src="js/engine.js"></script>
   <script src="js/app.js"></script>
+  <script>
+    // Funcionamento offline e instalação (não se aplica dentro do claude.ai).
+    if ('serviceWorker' in navigator && !(window.claude && window.claude.use) && location.protocol === 'https:') {
+      window.addEventListener('load', function () { navigator.serviceWorker.register('sw.js').catch(function () {}); });
+    }
+  </script>
 </body>
 </html>

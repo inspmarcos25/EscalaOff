@@ -91,9 +91,9 @@
         { id: uid(), date: monthDay(8), desc: 'Mercado', amount: -1100 },
       ],
       friends: [
-        { id: uid(), name: 'Bruno Lima', firstEmbark: iso(E.addDays(t, -14)), work: 14, off: 14 },
-        { id: uid(), name: 'Camila Rocha', firstEmbark: iso(E.addDays(t, -2)), work: 14, off: 14 },
-        { id: uid(), name: 'Diego Alves', firstEmbark: iso(E.addDays(t, -30)), work: 21, off: 21 },
+        { id: uid(), name: 'Lucas Almeida', firstEmbark: iso(E.addDays(t, -10)), work: 14, off: 14 },
+        { id: uid(), name: 'Bruno Costa', firstEmbark: iso(E.addDays(t, -20)), work: 28, off: 28 },
+        { id: uid(), name: 'Mariana Silva', firstEmbark: iso(E.addDays(t, -30)), work: 21, off: 21 },
       ],
     };
   }
@@ -225,6 +225,10 @@
     financeMonth: new Date(today().getFullYear(), today().getMonth(), 1),
     selectedDay: null, // ISO do dia aberto na tela Escala
     editing: null, // { kind, id } do item em edição
+    compareSel: null, // participantes marcados no comparador (null = todos)
+    comparePeriod: 'mes',
+    compareMin: 5,
+    compareDay: null,
   };
 
   const editingItem = (kind) => (ui.editing && ui.editing.kind === kind ? state[kind].find((x) => x.id === ui.editing.id) || null : null);
@@ -311,9 +315,14 @@
 
   function renderHeader() {
     const h = new Date().getHours();
-    $('#greeting').textContent = h < 12 ? 'Bom dia,' : h < 18 ? 'Boa tarde,' : 'Boa noite,';
     const name = state.profile.name || 'Offshore';
-    $('#user-name').textContent = name;
+    if (currentRoute() === 'folgas') {
+      $('#greeting').textContent = 'Escalas compartilhadas';
+      $('#user-name').textContent = 'Comparador de Folgas';
+    } else {
+      $('#greeting').textContent = h < 12 ? 'Bom dia,' : h < 18 ? 'Boa tarde,' : 'Boa noite,';
+      $('#user-name').textContent = name;
+    }
     const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
     $('#avatar').textContent = initials || '?';
 
@@ -637,7 +646,7 @@
         <a href="#folgas" class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ${C.divider} p-gutter-md flex items-center justify-between gap-gutter-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change">
           <div class="grid grid-cols-1 gap-gutter-xs">
             <span class="font-label text-label-lg ${C.strong}">Comparar folgas</span>
-            <span class="font-body text-body-sm ${C.muted}">${friends ? plural(friends, 'amigo ativo', 'amigos ativos') : 'Adicionar amigos'}</span>
+            <span class="font-body text-body-sm ${C.muted}">${friends ? plural(friends, 'colega ativo', 'colegas ativos') : 'Adicionar colegas'}</span>
           </div>
           <span class="material-symbols-outlined ${C.primaryText} text-[20px]" aria-hidden="true">group</span>
         </a>
@@ -784,87 +793,211 @@
     `;
   }
 
-  // ---------- Tela: Folgas ----------
+  // ---------- Tela: Folgas (comparador) ----------
+
+  const PERSON_DOTS = [
+    'bg-light-embarcado dark:bg-dark-embarcado',
+    'bg-light-folga dark:bg-dark-folga',
+    'bg-light-hotel dark:bg-dark-hotel',
+    'bg-light-secondary dark:bg-dark-secondary',
+    'bg-light-error dark:bg-dark-error',
+    'bg-light-on-surface-variant dark:bg-dark-on-surface-variant',
+  ];
+  const PERIODS = { mes: { label: 'Mês', days: 28 }, trimestre: { label: 'Trimestre', days: 91 }, ano: { label: 'Ano', days: 365 } };
+  const COVERAGE = {
+    all: { cls: 'bg-light-folga-container dark:bg-dark-folga-container text-light-on-folga-container dark:text-dark-on-folga-container', dot: 'bg-light-folga dark:bg-dark-folga', label: 'Todos de folga' },
+    some: { cls: 'bg-light-hotel-container dark:bg-dark-hotel-container text-light-on-hotel-container dark:text-dark-on-hotel-container', dot: 'bg-light-hotel dark:bg-dark-hotel', label: 'Parcial' },
+    none: { cls: 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container', dot: 'bg-light-error dark:bg-dark-error', label: 'Ninguém livre' },
+  };
+
+  function participants() {
+    const first = (state.profile.name || '').split(/\s+/)[0];
+    return [
+      { id: 'me', name: first && first !== 'Seu' ? `Você (${first})` : 'Você', sched: mySched(), regime: `${state.profile.work}x${state.profile.off}` },
+      ...state.friends.map((f) => ({ id: f.id, name: f.name, sched: schedOf(f), regime: `${f.work}x${f.off}`, f })),
+    ].map((p, i) => Object.assign(p, { dot: PERSON_DOTS[i % PERSON_DOTS.length] }));
+  }
+
+  function selectedParticipants(all) {
+    if (!ui.compareSel) ui.compareSel = all.map((p) => p.id); // padrão: todos
+    ui.compareSel = ui.compareSel.filter((id) => all.some((p) => p.id === id));
+    return all.filter((p) => ui.compareSel.includes(p.id));
+  }
+
+  function freeOn(date, people) {
+    return people.filter((p) => E.getDayStatus(date, p.sched).type === 'FOLGA');
+  }
+
+  function coverageOf(date, people) {
+    const free = freeOn(date, people).length;
+    return free === people.length ? 'all' : free === 0 ? 'none' : 'some';
+  }
 
   function viewFolgas() {
-    const me = mySched();
     const t = today();
-    const DAYS = 28;
-    const HORIZON = 120;
-
+    const all = participants();
+    const sel = selectedParticipants(all);
+    const period = PERIODS[ui.comparePeriod] || PERIODS.mes;
+    const minDays = ui.compareMin || 5;
+    const enough = sel.length >= 2;
     const fe = editingItem('friends');
-    const people = [{ name: 'Você', sched: me, id: null }, ...state.friends.map((f) => ({ name: f.name, sched: schedOf(f), id: f.id, f }))];
 
-    const timelineRow = (person) => {
-      const cells = [];
-      for (let i = 0; i < DAYS; i++) {
-        const st = E.getDayStatus(E.addDays(t, i), person.sched);
-        cells.push(`<span class="h-4 rounded-sm ${STATUS[st.type].solid} ${i === 0 ? 'ring-2 ring-offset-1 ring-light-primary dark:ring-dark-primary ring-offset-light-surface-container-lowest dark:ring-offset-dark-surface-container-low' : ''}"></span>`);
-      }
-      return `<div class="grid grid-cols-1 gap-gutter-xs">
-        <span class="font-label text-label-md ${C.strong} truncate">${esc(person.name)}</span>
-        <div class="grid gap-[2px]" style="grid-template-columns: repeat(${DAYS}, minmax(0, 1fr));">${cells.join('')}</div>
-      </div>`;
-    };
-
-    const rangeRow = (r) => `
-      <li class="flex items-center justify-between gap-gutter-sm p-gutter-sm rounded ${STATUS.FOLGA.badge}">
-        <span class="font-mono text-mono-sm tabular-nums">${E.formatShort(r.start)} – ${E.formatShort(r.end)}</span>
-        <span class="font-label text-label-md">${plural(r.days, 'dia', 'dias')}</span>
-      </li>`;
-
-    let allTogether = '';
-    if (state.friends.length > 1) {
-      const ranges = E.commonOffRanges(t, HORIZON, people.map((p) => p.sched)).slice(0, 4);
-      allTogether = `
-        <article class="${C.card}">
-          ${sectionHeader('Todos de folga juntos', `Próximos ${HORIZON} dias • você + ${plural(state.friends.length, 'amigo', 'amigos')}`,
-            `<span class="material-symbols-outlined ${STATUS.FOLGA.text} text-[20px]" aria-hidden="true">groups</span>`)}
-          <ul class="grid grid-cols-1 gap-gutter-sm">${ranges.map(rangeRow).join('') || emptyRow('Nenhuma folga em comum com todos no período.')}</ul>
-        </article>`;
-    }
-
-    const friendCards = people.slice(1).map((p) => {
-      const ranges = E.commonOffRanges(t, HORIZON, [me, p.sched]).slice(0, 3);
-      const st = E.getDayStatus(t, p.sched);
+    const rows = all.map((p) => {
+      const on = ui.compareSel.includes(p.id);
       return `
-        <li class="rounded bg-light-surface-container-low dark:bg-dark-surface-container p-gutter-sm grid grid-cols-1 gap-gutter-sm">
-          <div class="flex items-center justify-between gap-gutter-sm">
-            <div class="min-w-0">
-              <p class="font-label text-label-lg ${C.strong} truncate">${esc(p.name)}</p>
-              <p class="font-body text-body-sm ${C.muted}">${p.f.work}x${p.f.off} • hoje: <span class="${STATUS[st.type].text}">${STATUS[st.type].label.toLowerCase()}</span></p>
-            </div>
-            <div class="flex shrink-0">${rowActions('friends', p.id, esc(p.name))}</div>
-          </div>
-          <ul class="grid grid-cols-1 gap-gutter-xs">${ranges.map(rangeRow).join('') || `<li class="font-body text-body-sm ${C.muted}">Sem folgas em comum nos próximos ${HORIZON} dias.</li>`}</ul>
+        <li>
+          <label class="${C.row} cursor-pointer">
+            <span class="flex items-center gap-gutter-sm min-w-0">
+              <input type="checkbox" data-action="toggle-participant" data-id="${p.id}" ${on ? 'checked' : ''} class="rounded-sm border-light-outline dark:border-dark-outline text-light-primary focus:ring-light-primary">
+              <span class="w-2.5 h-2.5 rounded-full shrink-0 ${p.dot}" aria-hidden="true"></span>
+              <span class="font-body text-body-md ${C.strong} truncate">${esc(p.name)}</span>
+            </span>
+            <span class="font-mono text-mono-sm ${C.muted} tabular-nums shrink-0">${p.regime}</span>
+          </label>
         </li>`;
     }).join('');
 
+    // Calendário compartilhado
+    const cell = (date, compact) => {
+      const cov = enough ? coverageOf(date, sel) : 'none';
+      const free = freeOn(date, sel).map((p) => p.name);
+      const iso = E.toISO(date);
+      const title = `${E.formatBR(date)} — ${free.length ? 'livres: ' + free.join(', ') : 'ninguém livre'}`;
+      const isToday = iso === E.toISO(t);
+      const selected = ui.compareDay === iso;
+      const ring = selected ? 'ring-2 ring-offset-2 ring-light-on-surface dark:ring-dark-on-surface ring-offset-light-surface-container-lowest dark:ring-offset-dark-surface-container-low'
+        : isToday ? 'ring-2 ring-light-primary dark:ring-dark-primary' : '';
+      return `<button type="button" data-action="compare-day" data-date="${iso}" title="${esc(title)}" aria-label="${esc(title)}" class="rounded flex flex-col items-center justify-center ${compact ? 'min-h-[32px] p-[2px]' : 'min-h-[44px] p-gutter-xs gap-gutter-xs'} ${COVERAGE[cov].cls} ${ring}">
+        ${compact ? '' : `<span class="font-label text-label-sm opacity-80">${E.WEEKDAYS_SHORT[date.getDay()]}</span>`}
+        <span class="font-mono ${compact ? 'text-[11px]' : 'text-mono-sm'} tabular-nums">${String(date.getDate()).padStart(2, '0')}</span>
+      </button>`;
+    };
+
+    let calendar = '';
+    if (period.days <= 28) {
+      const cells = [];
+      for (let i = 0; i < period.days; i++) cells.push(cell(E.addDays(t, i), false));
+      calendar = `<div class="grid grid-cols-7 gap-gutter-xs">${cells.join('')}</div>`;
+    } else {
+      // Agrupado por mês, alinhado aos dias da semana
+      const end = E.addDays(t, period.days - 1);
+      const blocks = [];
+      let cur = new Date(t.getFullYear(), t.getMonth(), 1);
+      while (cur <= end) {
+        const y = cur.getFullYear();
+        const mo = cur.getMonth();
+        const last = new Date(y, mo + 1, 0).getDate();
+        const startDay = (y === t.getFullYear() && mo === t.getMonth()) ? t.getDate() : 1;
+        const endDay = (y === end.getFullYear() && mo === end.getMonth()) ? end.getDate() : last;
+        const cells = [];
+        for (let i = 0; i < new Date(y, mo, startDay).getDay(); i++) cells.push('<span aria-hidden="true"></span>');
+        for (let d = startDay; d <= endDay; d++) cells.push(cell(new Date(y, mo, d), true));
+        blocks.push(`<div class="grid grid-cols-1 gap-gutter-xs">
+          <p class="font-label text-label-md ${C.strong}">${E.MONTHS[mo]} ${y}</p>
+          <div class="grid grid-cols-7 gap-[3px]">${cells.join('')}</div>
+        </div>`);
+        cur = new Date(y, mo + 1, 1);
+      }
+      calendar = `<div class="grid grid-cols-7 gap-[3px]">${E.WEEKDAYS_SHORT.map((w) => `<span class="text-center font-label text-label-sm ${C.muted}">${w}</span>`).join('')}</div>
+        <div class="grid grid-cols-1 gap-gutter-md ${period.days > 100 ? 'max-h-[520px] overflow-y-auto pr-gutter-xs' : ''}">${blocks.join('')}</div>`;
+    }
+
+    let dayInfo = '';
+    if (ui.compareDay && enough) {
+      const d = E.parseISO(ui.compareDay);
+      const free = freeOn(d, sel);
+      const busy = sel.filter((p) => !free.includes(p));
+      const name = (p) => `${esc(p.name)} <span class="${C.muted}">(${STATUS_NAME[E.getDayStatus(d, p.sched).type].toLowerCase()})</span>`;
+      dayInfo = `<div class="rounded p-gutter-sm bg-light-surface-container-low dark:bg-dark-surface-container grid grid-cols-1 gap-gutter-xs">
+        <p class="font-label text-label-md ${C.strong}">${WEEKDAYS_LONG[d.getDay()]}, ${E.formatBR(d)}</p>
+        <p class="font-body text-body-sm ${STATUS.FOLGA.text}">Livres: ${free.length ? free.map((p) => esc(p.name)).join(', ') : 'ninguém'}</p>
+        ${busy.length ? `<p class="font-body text-body-sm ${C.strong}">Ocupados: ${busy.map(name).join(', ')}</p>` : ''}
+      </div>`;
+    }
+
+    // Melhores períodos para viajar
+    const ranges = enough ? E.commonOffRanges(t, period.days, sel.map((p) => p.sched)).filter((r) => r.days >= minDays) : [];
+    ranges.sort((a, b) => b.days - a.days || a.start - b.start);
+    const best = ranges.slice(0, 5).sort((a, b) => a.start - b.start);
+    const rangeCards = best.map((r) => `
+      <li class="flex items-center justify-between gap-gutter-sm rounded p-gutter-md ${STATUS.FOLGA.badge}">
+        <div class="grid grid-cols-1 gap-gutter-xs min-w-0">
+          <span class="font-mono text-mono-md tabular-nums">${E.formatShort(r.start)} → ${E.formatShort(r.end)}</span>
+          <span class="font-body text-body-sm">${plural(r.days, 'dia livre', 'dias livres')} em comum</span>
+        </div>
+        <button type="button" data-action="range-event" data-start="${E.toISO(r.start)}" data-end="${E.toISO(r.end)}" class="shrink-0 inline-flex items-center justify-center h-9 px-gutter-md rounded bg-light-folga dark:bg-dark-folga text-light-on-folga dark:text-dark-on-folga font-label text-label-md hover:opacity-90">Criar evento</button>
+      </li>`).join('');
+
+    const periodTabs = Object.entries(PERIODS).map(([key, p]) => {
+      const active = (ui.comparePeriod || 'mes') === key;
+      return `<button type="button" role="tab" aria-selected="${active}" data-action="compare-period" data-period="${key}" class="px-gutter-md py-gutter-xs rounded transition-colors duration-state-change ${active
+        ? 'bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface'
+        : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'}">
+        <span class="font-label text-label-md">${p.label}</span></button>`;
+    }).join('');
+
+    const startLabel = E.formatShort(t);
+    const friendList = state.friends.map((f, i) => `
+      <li class="${C.row}">
+        <span class="flex items-center gap-gutter-sm min-w-0">
+          <span class="w-2.5 h-2.5 rounded-full shrink-0 ${PERSON_DOTS[(i + 1) % PERSON_DOTS.length]}" aria-hidden="true"></span>
+          <span class="min-w-0">
+            <span class="block font-body text-body-md ${C.strong} truncate">${esc(f.name)}</span>
+            <span class="block font-mono text-mono-sm ${C.muted}">${f.work}x${f.off} • embarque ${E.formatBR(E.parseISO(f.firstEmbark))}</span>
+          </span>
+        </span>
+        <span class="flex shrink-0">${rowActions('friends', f.id, esc(f.name))}</span>
+      </li>`).join('');
+
     return `
       <article class="${C.card}">
-        ${sectionHeader('Linha do tempo', `Próximos ${DAYS} dias • a partir de ${E.formatShort(t)}`,
-          `<span class="material-symbols-outlined ${C.muted} text-[20px]" aria-hidden="true">view_timeline</span>`)}
-        <div class="grid grid-cols-1 gap-gutter-md">${people.map(timelineRow).join('')}</div>
-        ${legend(false)}
+        ${sectionHeader('Selecionar participantes', 'Compare 2 ou mais escalas autorizadas',
+          `<span class="font-label text-label-sm ${C.primaryText} shrink-0">${plural(sel.length, 'selecionado', 'selecionados')}</span>`)}
+        <ul class="grid grid-cols-1 gap-gutter-sm">${rows}</ul>
+        ${state.friends.length ? '' : `<p class="font-body text-body-sm ${C.muted}">Adicione colegas em "Gerenciar participantes" para comparar.</p>`}
       </article>
 
-      ${allTogether}
+      <section class="flex items-center justify-between gap-gutter-sm">
+        <div class="inline-flex p-gutter-xs rounded-md bg-light-surface-container dark:bg-dark-surface-container border ${C.divider} gap-gutter-xs" role="tablist" aria-label="Período">${periodTabs}</div>
+        <label class="flex items-center gap-gutter-xs font-label text-label-md ${C.muted}">Mín.
+          <select data-action="compare-min" aria-label="Mínimo de dias consecutivos" class="w-[72px] h-9 py-0 pl-gutter-sm pr-gutter-xl rounded border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-mono text-mono-sm">
+            ${[1, 2, 3, 4, 5, 7, 10, 14].map((n) => `<option value="${n}" ${n === minDays ? 'selected' : ''}>${n}d</option>`).join('')}
+          </select>
+        </label>
+      </section>
 
       <article class="${C.card}">
-        ${sectionHeader('Folgas em comum', 'Períodos em que você e cada amigo estão de folga')}
-        <ul class="grid grid-cols-1 gap-gutter-sm">${friendCards || emptyRow('Adicione amigos abaixo para comparar escalas.')}</ul>
+        ${sectionHeader('Calendário compartilhado', `Próximos ${period.days} dias a partir de ${startLabel}`,
+          `<span class="material-symbols-outlined ${C.muted} text-[20px]" aria-hidden="true">calendar_month</span>`)}
+        ${enough ? calendar : emptyRow('Selecione pelo menos 2 participantes.')}
+        ${dayInfo}
+        <div class="flex flex-wrap items-center gap-gutter-md pt-gutter-sm border-t ${C.divider}">
+          ${['all', 'some', 'none'].map((k) => `<span class="flex items-center gap-gutter-xs"><span class="w-2.5 h-2.5 rounded-full ${COVERAGE[k].dot}"></span><span class="font-label text-label-sm ${C.muted}">${COVERAGE[k].label}</span></span>`).join('')}
+        </div>
       </article>
 
       <article class="${C.card}">
-        ${sectionHeader(fe ? 'Editar amigo' : 'Adicionar amigo', 'Informe o regime e a data de um embarque da pessoa')}
-        <form data-form="friend" class="grid grid-cols-2 gap-gutter-sm">
+        ${sectionHeader('Melhores períodos para viajar', `Mínimo de ${plural(minDays, 'dia consecutivo', 'dias consecutivos')} juntos`,
+          `<span class="material-symbols-outlined ${STATUS.FOLGA.text} text-[22px]" aria-hidden="true">flight_takeoff</span>`)}
+        <ul class="grid grid-cols-1 gap-gutter-sm">${!enough ? emptyRow('Selecione pelo menos 2 participantes.')
+          : rangeCards || emptyRow(`Nenhum período de ${plural(minDays, 'dia', 'dias')} ou mais com todos de folga. Tente outro período ou um mínimo menor.`)}</ul>
+      </article>
+
+      <details id="manage-participants" class="${C.card}" ${ui.manageOpen || fe || !state.friends.length ? 'open' : ''}>
+        <summary class="flex items-center justify-between gap-gutter-sm cursor-pointer list-none">
+          <span class="font-body text-title-md ${C.strong}">Gerenciar participantes</span>
+          <span class="material-symbols-outlined ${C.muted} text-[20px]" aria-hidden="true">manage_accounts</span>
+        </summary>
+        <ul class="grid grid-cols-1 gap-gutter-sm">${friendList || emptyRow('Nenhum colega cadastrado.')}</ul>
+        <form data-form="friend" class="grid grid-cols-2 gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
+          <p class="col-span-2 font-label text-label-lg ${C.strong}">${fe ? 'Editar participante' : 'Adicionar participante'}</p>
           <label class="${C.label} col-span-2">Nome<input name="name" required maxlength="60" value="${esc(fe ? fe.name : '')}" class="${C.input}" placeholder="Ex.: João Souza"></label>
           <label class="${C.label}">Dias embarcado<input name="work" type="number" inputmode="numeric" min="1" max="120" value="${fe ? fe.work : 14}" required class="${C.input}"></label>
           <label class="${C.label}">Dias de folga<input name="off" type="number" inputmode="numeric" min="2" max="120" value="${fe ? fe.off : 14}" required class="${C.input}"></label>
-          <label class="${C.label} col-span-2">Data de um embarque<input name="firstEmbark" type="date" required value="${esc(fe ? fe.firstEmbark : '')}" class="${C.input}"></label>
+          <label class="${C.label} col-span-2">Data de um embarque da pessoa<input name="firstEmbark" type="date" required value="${esc(fe ? fe.firstEmbark : '')}" class="${C.input}"></label>
           ${formButtons('friends', fe, 'Adicionar', 'person_add', true)}
         </form>
-      </article>
+      </details>
     `;
   }
 
@@ -1162,7 +1295,8 @@
       const off = parseInt(fd.get('off'), 10);
       if (!validRegime(work, off)) return toast('Regime inválido: 1 a 120 dias embarcado e 2 a 120 de folga');
       const r = upsert('friends', fd, { name: String(fd.get('name')).trim(), firstEmbark: String(fd.get('firstEmbark')), work, off });
-      toast(`Amigo ${r}`);
+      if (r === 'adicionado' && ui.compareSel) { ui.compareSel.push(state.friends[state.friends.length - 1].id); rerender(); }
+      toast(`Participante ${r}`);
     },
     finance(fd) {
       const value = parseMoney(fd.get('amount'));
@@ -1231,6 +1365,15 @@
       const count = $('#pending-count');
       if (count) count.textContent = plural(pendingTasks().length, 'pendente', 'pendentes');
       renderHeader();
+    } else if (el.dataset.action === 'toggle-participant') {
+      const all = participants();
+      selectedParticipants(all);
+      const id = el.dataset.id;
+      ui.compareSel = el.checked ? [...new Set([...ui.compareSel, id])] : ui.compareSel.filter((x) => x !== id);
+      rerender();
+    } else if (el.dataset.action === 'compare-min') {
+      ui.compareMin = Number(el.value) || 5;
+      rerender();
     } else if (el.dataset.action === 'import-json') {
       const file = el.files && el.files[0];
       if (!file) return;
@@ -1254,7 +1397,7 @@
       $('#btn-notifications').setAttribute('aria-expanded', 'false');
     }
     if (e.target.id === 'dialog') closeDialog();
-    if (!el || el.tagName === 'INPUT') return;
+    if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
 
     switch (el.dataset.action) {
       case 'toggle-theme': {
@@ -1300,6 +1443,22 @@
         rerender();
         const card = $('#day-detail');
         if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        break;
+      }
+      case 'compare-period':
+        ui.comparePeriod = el.dataset.period;
+        rerender();
+        break;
+      case 'compare-day':
+        ui.compareDay = ui.compareDay === el.dataset.date ? null : el.dataset.date;
+        rerender();
+        break;
+      case 'range-event': {
+        const start = E.parseISO(el.dataset.start);
+        const end = E.parseISO(el.dataset.end);
+        const names = selectedParticipants(participants()).map((p) => p.id === 'me' ? 'eu' : p.name.split(' ')[0]);
+        const ics = E.buildEventICS(start, end, `Folga em comum: ${names.join(', ')}`);
+        saveFile(`folga-em-comum-${el.dataset.start}.ics`, ics, 'text/calendar;charset=utf-8', 'Evento .ics');
         break;
       }
       case 'set-embark':
@@ -1390,6 +1549,11 @@
       $('#btn-notifications').focus();
     }
   });
+
+  // Lembra se a área "Gerenciar participantes" está aberta
+  document.addEventListener('toggle', (e) => {
+    if (e.target.id === 'manage-participants') ui.manageOpen = e.target.open;
+  }, true);
 
   window.addEventListener('hashchange', () => { ui.editing = null; render(); });
 
