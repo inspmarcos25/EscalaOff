@@ -11,7 +11,14 @@ App web (mobile-first, PT-BR) para quem trabalha embarcado: mostra o status do c
 - **Mais**: configuração da escala (regime livre, ex.: 14x14, 21x21, 28x28, 14x21), cursos e certificações com alerta de vencimento, tarefas, exportação `.ics` (Google Agenda, Outlook, Apple), backup e restauração em JSON.
 - Tema claro e escuro, notificações (cursos vencendo, tarefas atrasadas ou de prioridade alta, hotel próximo).
 
-Os dados ficam só no navegador (`localStorage`).
+Novidades:
+
+- **Edição** de lançamentos, cursos, tarefas e amigos, e **Desfazer** ao excluir.
+- **Toque em um dia** do calendário para ver detalhes, adicionar tarefas no dia ou marcar que **o embarque mudou** (atraso/adiantamento): o ciclo passa a contar dali.
+- Valores em reais aceitam `1.250,90`.
+- Aviso de **dados de exemplo** com opção de começar com os seus.
+
+Onde ficam os dados: no navegador (`localStorage`). Aberto pelo claude.ai, o app também guarda tudo num documento privado da sua conta, então os dados aparecem no celular e no computador.
 
 ## Regras da escala
 

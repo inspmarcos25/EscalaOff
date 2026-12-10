@@ -72,6 +72,7 @@
     const disembark = E.cycleSummary(t, sched).disembarkDate;
     const monthDay = (d) => iso(new Date(t.getFullYear(), t.getMonth(), Math.min(d, t.getDate())));
     return {
+      demo: true,
       profile: { name: 'Rafael Mendes', unit: 'P-74', base: 'Santos', firstEmbark: iso(firstEmbark), work: 14, off: 14 },
       tasks: [
         { id: uid(), title: 'Renovar exame periódico ASO', date: '', priority: 'alta', done: false },
@@ -125,8 +126,94 @@
 
   let state = loadState();
 
-  function save() {
+  // ---------- Persistência: navegador + conta Claude (quando disponível) ----------
+  //  - localStorage guarda uma cópia imediata neste aparelho;
+  //  - no claude.ai, os dados também vão para um documento privado da sua conta
+  //    (data/users/<id>/escalaoff), para aparecerem no celular e no computador.
+
+  const viewer = () => typeof window.claude === 'object' && window.claude && typeof window.claude.use === 'function';
+  const cloud = { ref: null, status: viewer() ? 'connecting' : 'local', writing: false, pending: false };
+
+  function saveLocal() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+  }
+
+  function save() {
+    state.updatedAt = Date.now();
+    state.touched = true;
+    saveLocal();
+    pushCloud();
+  }
+
+  async function pushCloud() {
+    if (!cloud.ref) return;
+    if (cloud.writing) { cloud.pending = true; return; }
+    cloud.writing = true;
+    try {
+      await cloud.ref.set({ json: JSON.stringify(state), updatedAt: state.updatedAt || Date.now() });
+      cloud.status = 'synced';
+    } catch (e) {
+      cloud.status = 'error';
+    }
+    cloud.writing = false;
+    if (cloud.pending) { cloud.pending = false; pushCloud(); }
+    updateSyncLabel();
+  }
+
+  const withTimeout = (promise, ms) => Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
+
+  async function pullCloud() {
+    if (!cloud.ref) return;
+    const snap = await withTimeout(cloud.ref.get(), 10000);
+    if (snap.exists) {
+      const d = snap.data();
+      let remote;
+      try { remote = normalize(JSON.parse(d.json)); } catch (e) { return; }
+      remote.updatedAt = d.updatedAt || 0;
+      if (state.touched && (state.updatedAt || 0) > remote.updatedAt) {
+        pushCloud(); // este aparelho tem alterações mais novas
+      } else if ((remote.updatedAt || 0) !== (state.updatedAt || 0) || !state.touched) {
+        state = remote;
+        state.touched = true;
+        saveLocal();
+        rerender();
+      }
+    } else if (!(snap.metadata && snap.metadata.fromCache) && state.touched) {
+      pushCloud(); // primeira vez na conta: envia o que já existe neste aparelho
+    }
+    cloud.status = 'synced';
+  }
+
+  async function connectCloud() {
+    if (!viewer()) { cloud.status = 'local'; return; }
+    try {
+      const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
+      if (!db || !user) { cloud.status = 'local'; updateSyncLabel(); return; }
+      const id = await user.id();
+      if (!id) { cloud.status = 'local'; updateSyncLabel(); return; }
+      cloud.ref = db.collection('data/users/' + id).doc('escalaoff');
+      await pullCloud();
+    } catch (e) {
+      cloud.status = cloud.ref ? 'error' : 'local';
+    }
+    updateSyncLabel();
+  }
+
+  const SYNC_TEXT = {
+    connecting: { icon: 'cloud_sync', text: 'Conectando à sua conta…' },
+    synced: { icon: 'cloud_done', text: 'Sincronizado com sua conta Claude (celular e computador)' },
+    local: { icon: 'smartphone', text: 'Salvo apenas neste aparelho' },
+    error: { icon: 'cloud_off', text: 'Sem conexão com a conta: salvo neste aparelho, tentaremos de novo' },
+  };
+
+  function syncLabel() {
+    const st = SYNC_TEXT[cloud.status];
+    return `<span class="material-symbols-outlined text-[16px]" aria-hidden="true">${st.icon}</span><span>${st.text}</span>`;
+  }
+
+  function updateSyncLabel() {
+    const el = document.getElementById('sync-status');
+    if (el) el.innerHTML = syncLabel();
   }
 
   const schedOf = (p) => ({ firstEmbark: E.parseISO(p.firstEmbark), work: Number(p.work), off: Number(p.off) });
@@ -136,17 +223,24 @@
   const ui = {
     escalaMonth: new Date(today().getFullYear(), today().getMonth(), 1),
     financeMonth: new Date(today().getFullYear(), today().getMonth(), 1),
+    selectedDay: null, // ISO do dia aberto na tela Escala
+    editing: null, // { kind, id } do item em edição
   };
+
+  const editingItem = (kind) => (ui.editing && ui.editing.kind === kind ? state[kind].find((x) => x.id === ui.editing.id) || null : null);
 
   // ---------- Toast ----------
 
   let toastTimer = null;
-  function toast(msg) {
+  let toastUndo = null;
+  function toast(msg, undo) {
     const el = $('#toast');
-    el.textContent = msg;
+    toastUndo = undo || null;
+    el.innerHTML = `<span>${esc(msg)}</span>${undo ? '<button type="button" data-action="undo" class="font-label text-label-lg text-light-inverse-primary dark:text-dark-inverse-primary underline underline-offset-2">Desfazer</button>' : ''}`;
     el.classList.remove('hidden');
+    el.classList.add('flex');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+    toastTimer = setTimeout(() => { el.classList.add('hidden'); el.classList.remove('flex'); toastUndo = null; }, undo ? 6000 : 2400);
   }
 
   // ---------- Dados derivados ----------
@@ -250,17 +344,41 @@
 
   // ---------- Componentes ----------
 
-  function dayCell(date, sched, { isToday = false, showWeekday = true } = {}) {
+  const STATUS_NAME = { EMBARCADO: 'Embarcado', FOLGA: 'Folga', HOTEL: 'Hotel' };
+
+  function dayCell(date, sched, { isToday = false, showWeekday = true, selected = false } = {}) {
     const st = E.getDayStatus(date, sched);
     const hol = E.holidayOn(date);
-    const ring = isToday ? 'ring-2 ring-light-primary dark:ring-dark-primary' : '';
-    const title = `${E.formatBR(date)} — ${st.type === 'FOLGA' ? 'Folga' : st.type === 'HOTEL' ? 'Hotel' : 'Embarcado'}${hol ? ` • ${hol.name}` : ''}`;
+    const iso = E.toISO(date);
+    const hasTask = state.tasks.some((x) => !x.done && x.date === iso);
+    const ring = selected
+      ? 'ring-2 ring-offset-2 ring-light-on-surface dark:ring-dark-on-surface ring-offset-light-surface-container-lowest dark:ring-offset-dark-surface-container-low'
+      : isToday ? 'ring-2 ring-light-primary dark:ring-dark-primary' : '';
+    const title = `${E.formatBR(date)} — ${STATUS_NAME[st.type]}${hol ? ` • ${hol.name}` : ''}${hasTask ? ' • tarefa' : ''}`;
     return `
-      <div title="${esc(title)}" class="relative rounded p-gutter-xs flex flex-col items-center justify-center gap-gutter-xs min-h-[44px] ${STATUS[st.type].badge} ${ring}">
+      <button type="button" data-action="select-day" data-date="${iso}" title="${esc(title)}" aria-label="${esc(title)}" aria-pressed="${selected}" class="relative rounded p-gutter-xs flex flex-col items-center justify-center gap-gutter-xs min-h-[44px] hover:brightness-95 dark:hover:brightness-125 transition duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary ${STATUS[st.type].badge} ${ring}">
         ${showWeekday ? `<span class="font-label text-label-sm opacity-80">${E.WEEKDAYS_SHORT[date.getDay()]}</span>` : ''}
         <span class="font-mono text-mono-sm tabular-nums">${String(date.getDate()).padStart(2, '0')}</span>
         ${hol ? '<span class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-light-error dark:bg-dark-error" aria-hidden="true"></span>' : ''}
-      </div>`;
+        ${hasTask ? '<span class="absolute bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-current" aria-hidden="true"></span>' : ''}
+      </button>`;
+  }
+
+  // Botões de editar/excluir usados nas listas
+  function rowActions(kind, id, label) {
+    return `
+      <button type="button" data-action="edit" data-kind="${kind}" data-id="${id}" aria-label="Editar ${label}" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit</span></button>
+      <button type="button" data-action="delete" data-kind="${kind}" data-id="${id}" aria-label="Excluir ${label}" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span></button>`;
+  }
+
+  // Botões do rodapé de um formulário (adicionar ou salvar edição)
+  function formButtons(kind, editing, addLabel, addIcon, primary) {
+    const cls = primary ? C.btnPrimary : C.btnOutline;
+    if (!editing) return `<button type="submit" class="${cls} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">${addIcon}</span>${addLabel}</button>`;
+    return `
+      <input type="hidden" name="id" value="${editing.id}">
+      <button type="button" data-action="cancel-edit" class="${C.btnOutline}">Cancelar</button>
+      <button type="submit" class="${C.btnPrimary}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>Salvar</button>`;
   }
 
   function legend(withHoliday) {
@@ -306,7 +424,7 @@
         </label>
         <div class="flex items-center gap-gutter-xs shrink-0">
           ${right}
-          ${deletable ? `<button type="button" data-action="delete" data-kind="tasks" data-id="${t.id}" aria-label="Excluir tarefa" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span></button>` : ''}
+          ${deletable ? rowActions('tasks', t.id, 'tarefa') : ''}
         </div>
       </li>`;
   }
@@ -389,8 +507,7 @@
     const fin = totals(monthEntries(new Date(t.getFullYear(), t.getMonth(), 1)));
 
     // Curso mais próximo do vencimento
-    const nextCourse = [...state.courses].sort((a, b) => a.expires.localeCompare(b.expires))
-      .find((c) => courseStatus(c).days >= -30) || null;
+    const nextCourse = [...state.courses].sort((a, b) => a.expires.localeCompare(b.expires))[0] || null;
     let courseHtml;
     if (nextCourse) {
       const cs = courseStatus(nextCourse);
@@ -411,7 +528,23 @@
 
     const friends = state.friends.length;
 
+    const demoBanner = state.demo ? `
+      <article class="rounded-lg p-gutter-lg grid grid-cols-1 gap-gutter-sm ${STATUS.EMBARCADO.badge}">
+        <div class="flex items-start gap-gutter-sm">
+          <span class="material-symbols-outlined text-[20px] shrink-0" aria-hidden="true">info</span>
+          <div class="grid grid-cols-1 gap-gutter-xs">
+            <p class="font-label text-label-lg">Você está vendo dados de exemplo</p>
+            <p class="font-body text-body-sm">Cadastre sua escala para ver suas próprias datas. Os exemplos podem ser apagados com um toque.</p>
+          </div>
+        </div>
+        <div class="grid grid-cols-2 gap-gutter-sm">
+          <button type="button" data-action="start-fresh" class="${C.btnPrimary}">Usar meus dados</button>
+          <button type="button" data-action="keep-demo" class="${C.btnOutline}">Explorar exemplo</button>
+        </div>
+      </article>` : '';
+
     return `
+      ${demoBanner}
       <section aria-label="Configuração rápida da escala" class="flex items-center justify-between gap-gutter-sm">
         <div class="inline-flex p-gutter-xs rounded-md bg-light-surface-container dark:bg-dark-surface-container border ${C.divider} gap-gutter-xs" role="tablist" aria-label="Regime de escala">
           ${regimeTabs()}
@@ -522,6 +655,53 @@
 
   // ---------- Tela: Escala ----------
 
+  const WEEKDAYS_LONG = ['domingo', 'segunda-feira', 'terça-feira', 'quarta-feira', 'quinta-feira', 'sexta-feira', 'sábado'];
+
+  function dayDetail(sched) {
+    if (!ui.selectedDay) {
+      return `<p class="font-body text-body-sm ${C.muted} text-center">Toque em um dia para ver detalhes, adicionar tarefas ou ajustar a escala.</p>`;
+    }
+    const date = E.parseISO(ui.selectedDay);
+    const st = E.getDayStatus(date, sched);
+    const hol = E.holidayOn(date);
+    const phase = st.type === 'HOTEL' ? 'Véspera do embarque' : `Dia ${st.dayInPhase} de ${st.phaseTotal}`;
+    let milestone = '';
+    if (st.pos === 0) milestone = 'Dia de embarque';
+    else if (st.pos === sched.work) milestone = 'Dia de desembarque (1º dia de folga)';
+    const dayTasks = state.tasks.filter((x) => x.date === ui.selectedDay);
+    const isRef = state.profile.firstEmbark === ui.selectedDay;
+    return `
+      <article class="${C.card}" id="day-detail">
+        <header class="flex items-start justify-between gap-gutter-sm">
+          <div class="min-w-0">
+            <p class="font-body text-body-sm ${C.muted}">${WEEKDAYS_LONG[date.getDay()]}</p>
+            <h2 class="font-headline text-headline-md ${C.strong}">${date.getDate()} de ${E.MONTHS[date.getMonth()].toLowerCase()} de ${date.getFullYear()}</h2>
+          </div>
+          <button type="button" data-action="select-day" data-date="" aria-label="Fechar detalhes do dia" class="${C.btnIcon}"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">close</span></button>
+        </header>
+        <div class="flex flex-wrap items-center gap-gutter-sm">
+          <span class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full ${STATUS[st.type].badge}">
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">${STATUS[st.type].icon}</span>
+            <span class="font-label text-label-md">${STATUS[st.type].label}</span>
+          </span>
+          <span class="font-mono text-mono-sm ${C.muted}">${phase}</span>
+        </div>
+        ${milestone ? `<p class="font-body text-body-md ${C.strong}">${milestone}</p>` : ''}
+        ${hol ? `<p class="font-body text-body-md text-light-error dark:text-dark-error">${esc(hol.name)} — ${hol.optional ? 'ponto facultativo' : 'feriado nacional'}</p>` : ''}
+        <ul class="grid grid-cols-1 gap-gutter-sm">${dayTasks.map((x) => taskRow(x, { deletable: true })).join('')}</ul>
+        <form data-form="day-task" class="flex gap-gutter-sm">
+          <input name="title" required maxlength="80" class="${C.input}" placeholder="Nova tarefa neste dia" aria-label="Nova tarefa neste dia">
+          <button type="submit" aria-label="Adicionar tarefa" class="${C.btnPrimary} px-gutter-md shrink-0"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span></button>
+        </form>
+        <div class="pt-gutter-sm border-t ${C.divider} grid grid-cols-1 gap-gutter-xs">
+          ${isRef
+            ? `<p class="font-body text-body-sm ${C.muted}">Este é o seu embarque de referência.</p>`
+            : `<button type="button" data-action="set-embark" data-date="${ui.selectedDay}" class="${C.btnOutline}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">flight_takeoff</span>Embarque mudou: embarco neste dia</button>
+               <p class="font-body text-body-sm ${C.muted}">Use quando a escala atrasar ou adiantar: o ciclo passa a contar a partir desta data.</p>`}
+        </div>
+      </article>`;
+  }
+
   function viewEscala() {
     const sched = mySched();
     const m = ui.escalaMonth;
@@ -535,7 +715,7 @@
     for (let i = 0; i < lead; i++) cells.push('<div aria-hidden="true"></div>');
     for (let d = 1; d <= daysInMonth; d++) {
       const date = new Date(y, mo, d);
-      cells.push(dayCell(date, sched, { isToday: E.diffDays(date, t) === 0, showWeekday: false }));
+      cells.push(dayCell(date, sched, { isToday: E.diffDays(date, t) === 0, showWeekday: false, selected: ui.selectedDay === E.toISO(date) }));
     }
 
     const stats = E.monthStats(y, mo, sched);
@@ -591,6 +771,8 @@
         </button>
       </article>
 
+      ${dayDetail(sched)}
+
       <section class="grid grid-cols-3 gap-gutter-sm">
         ${statBox('EMBARCADO', 'Embarcado')}${statBox('FOLGA', 'Folga')}${statBox('HOTEL', 'Hotel')}
       </section>
@@ -610,6 +792,7 @@
     const DAYS = 28;
     const HORIZON = 120;
 
+    const fe = editingItem('friends');
     const people = [{ name: 'Você', sched: me, id: null }, ...state.friends.map((f) => ({ name: f.name, sched: schedOf(f), id: f.id, f }))];
 
     const timelineRow = (person) => {
@@ -651,7 +834,7 @@
               <p class="font-label text-label-lg ${C.strong} truncate">${esc(p.name)}</p>
               <p class="font-body text-body-sm ${C.muted}">${p.f.work}x${p.f.off} • hoje: <span class="${STATUS[st.type].text}">${STATUS[st.type].label.toLowerCase()}</span></p>
             </div>
-            <button type="button" data-action="delete" data-kind="friends" data-id="${p.id}" aria-label="Remover ${esc(p.name)}" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span></button>
+            <div class="flex shrink-0">${rowActions('friends', p.id, esc(p.name))}</div>
           </div>
           <ul class="grid grid-cols-1 gap-gutter-xs">${ranges.map(rangeRow).join('') || `<li class="font-body text-body-sm ${C.muted}">Sem folgas em comum nos próximos ${HORIZON} dias.</li>`}</ul>
         </li>`;
@@ -673,13 +856,13 @@
       </article>
 
       <article class="${C.card}">
-        ${sectionHeader('Adicionar amigo', 'Informe o regime e a data de um embarque dele')}
+        ${sectionHeader(fe ? 'Editar amigo' : 'Adicionar amigo', 'Informe o regime e a data de um embarque da pessoa')}
         <form data-form="friend" class="grid grid-cols-2 gap-gutter-sm">
-          <label class="${C.label} col-span-2">Nome<input name="name" required maxlength="60" class="${C.input}" placeholder="Ex.: João Souza"></label>
-          <label class="${C.label}">Dias embarcado<input name="work" type="number" min="1" max="120" value="14" required class="${C.input}"></label>
-          <label class="${C.label}">Dias de folga<input name="off" type="number" min="2" max="120" value="14" required class="${C.input}"></label>
-          <label class="${C.label} col-span-2">Data de um embarque<input name="firstEmbark" type="date" required class="${C.input}"></label>
-          <button type="submit" class="${C.btnPrimary} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">person_add</span>Adicionar</button>
+          <label class="${C.label} col-span-2">Nome<input name="name" required maxlength="60" value="${esc(fe ? fe.name : '')}" class="${C.input}" placeholder="Ex.: João Souza"></label>
+          <label class="${C.label}">Dias embarcado<input name="work" type="number" inputmode="numeric" min="1" max="120" value="${fe ? fe.work : 14}" required class="${C.input}"></label>
+          <label class="${C.label}">Dias de folga<input name="off" type="number" inputmode="numeric" min="2" max="120" value="${fe ? fe.off : 14}" required class="${C.input}"></label>
+          <label class="${C.label} col-span-2">Data de um embarque<input name="firstEmbark" type="date" required value="${esc(fe ? fe.firstEmbark : '')}" class="${C.input}"></label>
+          ${formButtons('friends', fe, 'Adicionar', 'person_add', true)}
         </form>
       </article>
     `;
@@ -695,6 +878,9 @@
     const t = today();
     const defaultDate = (t.getFullYear() === m.getFullYear() && t.getMonth() === m.getMonth()) ? t : m;
     const max = Math.max(tot.income, tot.expense, 1);
+    const ed = editingItem('finances');
+    const isIn = ed ? ed.amount > 0 : false;
+    const amountText = ed ? String(Math.abs(ed.amount).toFixed(2)).replace('.', ',') : '';
 
     const rows = entries.map((f) => `
       <li class="${C.row}">
@@ -704,7 +890,7 @@
         </div>
         <div class="flex items-center gap-gutter-xs shrink-0">
           <span class="font-mono text-mono-md tabular-nums ${f.amount >= 0 ? STATUS.FOLGA.text : 'text-light-error dark:text-dark-error'}">${f.amount >= 0 ? '+' : '-'}${brlCents.format(Math.abs(f.amount))}</span>
-          <button type="button" data-action="delete" data-kind="finances" data-id="${f.id}" aria-label="Excluir lançamento" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span></button>
+          ${rowActions('finances', f.id, 'lançamento')}
         </div>
       </li>`).join('');
 
@@ -737,16 +923,16 @@
       </article>
 
       <article class="${C.card}">
-        ${sectionHeader('Novo lançamento', '')}
+        ${sectionHeader(ed ? 'Editar lançamento' : 'Novo lançamento', '')}
         <form data-form="finance" class="grid grid-cols-2 gap-gutter-sm">
           <div class="col-span-2 inline-flex p-gutter-xs rounded-md bg-light-surface-container dark:bg-dark-surface-container border ${C.divider} gap-gutter-xs" role="radiogroup" aria-label="Tipo">
-            <label class="flex-1 cursor-pointer"><input type="radio" name="kind" value="in" class="peer sr-only"><span class="block text-center px-gutter-md py-gutter-xs rounded font-label text-label-md ${C.muted} peer-checked:bg-light-surface-container-lowest dark:peer-checked:bg-dark-surface-container-high peer-checked:text-light-folga dark:peer-checked:text-dark-folga">Entrada</span></label>
-            <label class="flex-1 cursor-pointer"><input type="radio" name="kind" value="out" checked class="peer sr-only"><span class="block text-center px-gutter-md py-gutter-xs rounded font-label text-label-md ${C.muted} peer-checked:bg-light-surface-container-lowest dark:peer-checked:bg-dark-surface-container-high peer-checked:text-light-error dark:peer-checked:text-dark-error">Saída</span></label>
+            <label class="flex-1 cursor-pointer"><input type="radio" name="kind" value="in" ${isIn ? 'checked' : ''} class="peer sr-only"><span class="block text-center px-gutter-md py-gutter-xs rounded font-label text-label-md ${C.muted} peer-checked:bg-light-surface-container-lowest dark:peer-checked:bg-dark-surface-container-high peer-checked:text-light-folga dark:peer-checked:text-dark-folga">Entrada</span></label>
+            <label class="flex-1 cursor-pointer"><input type="radio" name="kind" value="out" ${isIn ? '' : 'checked'} class="peer sr-only"><span class="block text-center px-gutter-md py-gutter-xs rounded font-label text-label-md ${C.muted} peer-checked:bg-light-surface-container-lowest dark:peer-checked:bg-dark-surface-container-high peer-checked:text-light-error dark:peer-checked:text-dark-error">Saída</span></label>
           </div>
-          <label class="${C.label} col-span-2">Descrição<input name="desc" required maxlength="80" class="${C.input}" placeholder="Ex.: Passagem aérea"></label>
-          <label class="${C.label}">Valor (R$)<input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required class="${C.input}" placeholder="0,00"></label>
-          <label class="${C.label}">Data<input name="date" type="date" required value="${E.toISO(defaultDate)}" class="${C.input}"></label>
-          <button type="submit" class="${C.btnPrimary} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>Adicionar</button>
+          <label class="${C.label} col-span-2">Descrição<input name="desc" required maxlength="80" value="${esc(ed ? ed.desc : '')}" class="${C.input}" placeholder="Ex.: Passagem aérea"></label>
+          <label class="${C.label}">Valor (R$)<input name="amount" type="text" inputmode="decimal" autocomplete="off" required value="${amountText}" class="${C.input}" placeholder="0,00"></label>
+          <label class="${C.label}">Data<input name="date" type="date" required value="${ed ? ed.date : E.toISO(defaultDate)}" class="${C.input}"></label>
+          ${formButtons('finances', ed, 'Adicionar', 'add', true)}
         </form>
       </article>
 
@@ -769,10 +955,12 @@
           <p class="font-body text-body-md ${C.strong} truncate">${esc(c.name)}</p>
           <p class="font-body text-body-sm ${TONE_TEXT[cs.tone]}">${txt} • ${E.formatBR(E.parseISO(c.expires))}</p>
         </div>
-        <button type="button" data-action="delete" data-kind="courses" data-id="${c.id}" aria-label="Excluir curso" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span></button>
+        <div class="flex shrink-0">${rowActions('courses', c.id, 'curso')}</div>
       </li>`;
     }).join('');
 
+    const ce = editingItem('courses');
+    const te = editingItem('tasks');
     const tasks = [...pendingTasks(), ...state.tasks.filter((x) => x.done)].map((x) => taskRow(x, { deletable: true })).join('');
 
     return `
@@ -793,9 +981,9 @@
         ${sectionHeader('Cursos e certificações', 'Alertas a partir de 30 dias do vencimento')}
         <ul class="grid grid-cols-1 gap-gutter-sm">${courses || emptyRow('Nenhum curso cadastrado.')}</ul>
         <form data-form="course" class="grid grid-cols-2 gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
-          <label class="${C.label}">Curso<input name="name" required maxlength="40" class="${C.input}" placeholder="Ex.: HUET"></label>
-          <label class="${C.label}">Vencimento<input name="expires" type="date" required class="${C.input}"></label>
-          <button type="submit" class="${C.btnOutline} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>Adicionar curso</button>
+          <label class="${C.label}">Curso<input name="name" required maxlength="40" value="${esc(ce ? ce.name : '')}" class="${C.input}" placeholder="Ex.: HUET"></label>
+          <label class="${C.label}">Vencimento<input name="expires" type="date" required value="${esc(ce ? ce.expires : '')}" class="${C.input}"></label>
+          ${formButtons('courses', ce, 'Adicionar curso', 'add', false)}
         </form>
       </article>
 
@@ -803,19 +991,20 @@
         ${sectionHeader('Tarefas', plural(pendingTasks().length, 'pendente', 'pendentes'))}
         <ul class="grid grid-cols-1 gap-gutter-sm">${tasks || emptyRow('Nenhuma tarefa.')}</ul>
         <form data-form="task" class="grid grid-cols-2 gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
-          <label class="${C.label} col-span-2">Tarefa<input name="title" required maxlength="80" class="${C.input}" placeholder="Ex.: Renovar passaporte"></label>
-          <label class="${C.label}">Data (opcional)<input name="date" type="date" class="${C.input}"></label>
+          <label class="${C.label} col-span-2">Tarefa<input name="title" required maxlength="80" value="${esc(te ? te.title : '')}" class="${C.input}" placeholder="Ex.: Renovar passaporte"></label>
+          <label class="${C.label}">Data (opcional)<input name="date" type="date" value="${esc(te ? te.date : '')}" class="${C.input}"></label>
           <label class="${C.label}">Prioridade
             <select name="priority" class="${C.input}">
-              <option value="alta">Alta</option><option value="media" selected>Média</option><option value="baixa">Baixa</option>
+              ${['alta', 'media', 'baixa'].map((v) => `<option value="${v}" ${(te ? te.priority : 'media') === v ? 'selected' : ''}>${PRIORITY[v].label}</option>`).join('')}
             </select>
           </label>
-          <button type="submit" class="${C.btnOutline} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">add_task</span>Adicionar tarefa</button>
+          ${formButtons('tasks', te, 'Adicionar tarefa', 'add_task', false)}
         </form>
       </article>
 
       <article class="${C.card}">
-        ${sectionHeader('Dados e sincronização', 'Tudo fica salvo apenas neste dispositivo')}
+        ${sectionHeader('Dados e sincronização', '')}
+        <p id="sync-status" class="flex items-center gap-gutter-xs font-body text-body-sm ${C.muted}">${syncLabel()}</p>
         <div class="grid grid-cols-1 gap-gutter-sm">
           <button type="button" data-action="export-ics" class="${C.btnPrimary}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">event</span>Exportar escala (.ics — 12 meses)</button>
           <button type="button" data-action="export-json" class="${C.btnOutline}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>Fazer backup (.json)</button>
@@ -862,38 +1051,101 @@
 
   const rerender = () => render({ keepScroll: true });
 
-  // ---------- Downloads ----------
+  // ---------- Arquivos (exportar .ics e backup) ----------
+  //  1) dentro do claude.ai: recurso "downloads" da página (pede confirmação);
+  //  2) navegador comum: download direto;
+  //  3) se nada disso estiver disponível: janela com o conteúdo para copiar.
 
-  function download(filename, content, type) {
-    const blob = new Blob([content], { type });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = filename;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  let downloadsCap = null;
+
+  function openTextDialog(title, hint, text) {
+    $('#dialog-title').textContent = title;
+    $('#dialog-hint').textContent = hint;
+    $('#dialog-text').value = text;
+    const d = $('#dialog');
+    d.classList.remove('hidden');
+    d.classList.add('flex');
+    $('#dialog-copy').focus();
+  }
+
+  function closeDialog() {
+    const d = $('#dialog');
+    d.classList.add('hidden');
+    d.classList.remove('flex');
+  }
+
+  async function saveFile(filename, content, mime, label) {
+    if (viewer()) {
+      try {
+        const dl = downloadsCap || await window.claude.use('downloads');
+        if (dl) {
+          await dl.save({ filename, data: content });
+          toast(`${label} salvo`);
+          return;
+        }
+      } catch (err) {
+        const code = err && err.code;
+        if (code === 'declined') { toast('Download cancelado'); return; }
+        if (code === 'rate_limited') { toast('Aguarde um instante e tente de novo'); return; }
+      }
+      openTextDialog(label, `Não foi possível baixar aqui. Copie o conteúdo abaixo e salve como "${filename}".`, content);
+      return;
+    }
+    try {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      setTimeout(() => URL.revokeObjectURL(url), 1000);
+      toast(`${label} gerado`);
+    } catch (err) {
+      openTextDialog(label, `Copie o conteúdo abaixo e salve como "${filename}".`, content);
+    }
   }
 
   function exportICS() {
     const p = state.profile;
     const ics = E.buildICS(mySched(), { from: today(), days: 365, label: p.unit });
-    download(`escala-offshore-${p.work}x${p.off}.ics`, ics, 'text/calendar;charset=utf-8');
-    toast('Arquivo .ics gerado');
+    saveFile(`escala-offshore-${p.work}x${p.off}.ics`, ics, 'text/calendar;charset=utf-8', 'Calendário .ics');
   }
 
-  // ---------- Validação de formulários ----------
+  // ---------- Formulários ----------
 
   function validRegime(work, off) {
     return Number.isInteger(work) && Number.isInteger(off) && work >= 1 && off >= 2 && work <= 120 && off <= 120;
+  }
+
+  // Aceita "1.234,56", "1234,56", "1234.56" e "R$ 1.234"
+  function parseMoney(text) {
+    let t = String(text || '').replace(/[^\d.,-]/g, '');
+    if (t.includes(',')) t = t.replace(/\./g, '').replace(',', '.');
+    else if ((t.match(/\./g) || []).length > 1 || /\.\d{3}$/.test(t)) t = t.replace(/\./g, '');
+    const v = Math.round(parseFloat(t) * 100) / 100;
+    return Number.isFinite(v) ? Math.abs(v) : NaN;
+  }
+
+  // Adiciona ou atualiza um item (quando o formulário traz um id em edição)
+  function upsert(kind, fd, data) {
+    const id = fd.get('id');
+    const item = id ? state[kind].find((x) => x.id === id) : null;
+    if (item) Object.assign(item, data);
+    else state[kind].push(Object.assign({ id: uid() }, data));
+    ui.editing = null;
+    save();
+    rerender();
+    return item ? 'atualizado' : 'adicionado';
   }
 
   const FORMS = {
     profile(fd) {
       const work = parseInt(fd.get('work'), 10);
       const off = parseInt(fd.get('off'), 10);
-      if (!validRegime(work, off)) return toast('Regime inválido (folga mínima de 2 dias)');
+      if (!validRegime(work, off)) return toast('Regime inválido: 1 a 120 dias embarcado e 2 a 120 de folga');
+      if (!fd.get('firstEmbark')) return toast('Informe a data de um embarque');
       state.profile = {
         name: String(fd.get('name')).trim() || 'Offshore',
         unit: String(fd.get('unit')).trim(),
@@ -902,30 +1154,37 @@
         work,
         off,
       };
+      state.demo = false;
       save(); rerender(); toast('Escala salva');
     },
     friend(fd) {
       const work = parseInt(fd.get('work'), 10);
       const off = parseInt(fd.get('off'), 10);
-      if (!validRegime(work, off)) return toast('Regime inválido (folga mínima de 2 dias)');
-      state.friends.push({ id: uid(), name: String(fd.get('name')).trim(), firstEmbark: String(fd.get('firstEmbark')), work, off });
-      save(); rerender(); toast('Amigo adicionado');
+      if (!validRegime(work, off)) return toast('Regime inválido: 1 a 120 dias embarcado e 2 a 120 de folga');
+      const r = upsert('friends', fd, { name: String(fd.get('name')).trim(), firstEmbark: String(fd.get('firstEmbark')), work, off });
+      toast(`Amigo ${r}`);
     },
     finance(fd) {
-      const value = Math.round(parseFloat(String(fd.get('amount')).replace(',', '.')) * 100) / 100;
-      if (!(value > 0)) return toast('Informe um valor válido');
+      const value = parseMoney(fd.get('amount'));
+      if (!(value > 0)) return toast('Informe um valor válido, ex.: 1.250,90');
       const date = String(fd.get('date'));
-      state.finances.push({ id: uid(), date, desc: String(fd.get('desc')).trim(), amount: fd.get('kind') === 'in' ? value : -value });
       const d = E.parseISO(date);
       ui.financeMonth = new Date(d.getFullYear(), d.getMonth(), 1);
-      save(); rerender(); toast('Lançamento adicionado');
+      const r = upsert('finances', fd, { date, desc: String(fd.get('desc')).trim(), amount: fd.get('kind') === 'in' ? value : -value });
+      toast(`Lançamento ${r}`);
     },
     course(fd) {
-      state.courses.push({ id: uid(), name: String(fd.get('name')).trim(), expires: String(fd.get('expires')) });
-      save(); rerender(); toast('Curso adicionado');
+      const r = upsert('courses', fd, { name: String(fd.get('name')).trim(), expires: String(fd.get('expires')) });
+      toast(`Curso ${r}`);
     },
     task(fd) {
-      state.tasks.push({ id: uid(), title: String(fd.get('title')).trim(), date: String(fd.get('date') || ''), priority: String(fd.get('priority')), done: false });
+      const data = { title: String(fd.get('title')).trim(), date: String(fd.get('date') || ''), priority: String(fd.get('priority') || 'media') };
+      if (!fd.get('id')) data.done = false;
+      const r = upsert('tasks', fd, data);
+      toast(`Tarefa ${r === 'adicionado' ? 'adicionada' : 'atualizada'}`);
+    },
+    'day-task'(fd) {
+      state.tasks.push({ id: uid(), title: String(fd.get('title')).trim(), date: ui.selectedDay, priority: 'media', done: false });
       save(); rerender(); toast('Tarefa adicionada');
     },
   };
@@ -940,13 +1199,24 @@
     return false;
   }
 
+  // Leva o formulário em edição para a vista
+  function focusEditingForm() {
+    const form = document.querySelector('form[data-form] input[name="id"]');
+    if (!form) return;
+    const f = form.closest('form');
+    f.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    const first = f.querySelector('input:not([type=hidden]):not([type=radio])');
+    if (first) setTimeout(() => first.focus({ preventScroll: true }), 300);
+  }
+
   // ---------- Eventos ----------
 
   document.addEventListener('submit', (e) => {
     const form = e.target.closest('form[data-form]');
     if (!form) return;
     e.preventDefault();
-    FORMS[form.dataset.form](new FormData(form));
+    const handler = FORMS[form.dataset.form];
+    if (handler) handler(new FormData(form));
   });
 
   document.addEventListener('change', (e) => {
@@ -968,6 +1238,7 @@
         const data = JSON.parse(txt);
         if (!data || typeof data !== 'object' || !data.profile) throw new Error('formato');
         state = normalize(data);
+        state.demo = false;
         save(); rerender(); toast('Backup restaurado');
       }).catch(() => toast('Arquivo de backup inválido'));
       el.value = '';
@@ -982,6 +1253,7 @@
       panel.classList.add('hidden');
       $('#btn-notifications').setAttribute('aria-expanded', 'false');
     }
+    if (e.target.id === 'dialog') closeDialog();
     if (!el || el.tagName === 'INPUT') return;
 
     switch (el.dataset.action) {
@@ -1002,38 +1274,106 @@
         state.profile.work = work;
         state.profile.off = off;
         save(); rerender();
+        toast(`Regime ${work}x${off}`);
         break;
       }
       case 'month': {
         const key = el.dataset.target === 'escala' ? 'escalaMonth' : 'financeMonth';
         const d = ui[key];
         ui[key] = new Date(d.getFullYear(), d.getMonth() + Number(el.dataset.delta), 1);
+        if (key === 'escalaMonth') ui.selectedDay = null;
         rerender();
         break;
       }
       case 'month-today':
         ui.escalaMonth = new Date(today().getFullYear(), today().getMonth(), 1);
+        ui.selectedDay = E.toISO(today());
+        rerender();
+        break;
+      case 'select-day': {
+        const iso = el.dataset.date;
+        if (!iso) { ui.selectedDay = null; rerender(); break; }
+        const d = E.parseISO(iso);
+        ui.selectedDay = iso;
+        ui.escalaMonth = new Date(d.getFullYear(), d.getMonth(), 1);
+        if (currentRoute() !== 'escala') { location.hash = '#escala'; break; }
+        rerender();
+        const card = $('#day-detail');
+        if (card) card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+        break;
+      }
+      case 'set-embark':
+        if (confirmTap(el, 'Toque de novo para recalcular a escala')) {
+          state.profile.firstEmbark = el.dataset.date;
+          state.demo = false;
+          save(); rerender(); toast('Escala recalculada a partir deste embarque');
+        }
+        break;
+      case 'edit':
+        ui.editing = { kind: el.dataset.kind, id: el.dataset.id };
+        rerender();
+        focusEditingForm();
+        break;
+      case 'cancel-edit':
+        ui.editing = null;
         rerender();
         break;
       case 'delete': {
-        const list = state[el.dataset.kind];
+        const kind = el.dataset.kind;
+        const list = state[kind];
         const idx = list.findIndex((x) => x.id === el.dataset.id);
-        if (idx >= 0) list.splice(idx, 1);
-        save(); rerender(); toast('Removido');
+        if (idx < 0) break;
+        const [removed] = list.splice(idx, 1);
+        if (ui.editing && ui.editing.id === removed.id) ui.editing = null;
+        save(); rerender();
+        toast('Removido', () => { state[kind].splice(Math.min(idx, state[kind].length), 0, removed); save(); rerender(); toast('Restaurado'); });
         break;
       }
+      case 'undo':
+        if (toastUndo) { const fn = toastUndo; toastUndo = null; fn(); }
+        break;
       case 'export-ics':
         exportICS();
         break;
       case 'export-json':
-        download(`escalaoff-backup-${E.toISO(today())}.json`, JSON.stringify(state, null, 2), 'application/json');
-        toast('Backup gerado');
+        saveFile(`escalaoff-backup-${E.toISO(today())}.json`, JSON.stringify(state, null, 2), 'application/json', 'Backup');
+        break;
+      case 'copy-dialog': {
+        const ta = $('#dialog-text');
+        const done = () => toast('Copiado');
+        if (navigator.clipboard && navigator.clipboard.writeText) {
+          navigator.clipboard.writeText(ta.value).then(done).catch(() => { ta.select(); toast('Selecione e copie o texto'); });
+        } else { ta.select(); toast('Selecione e copie o texto'); }
+        break;
+      }
+      case 'close-dialog':
+        closeDialog();
+        break;
+      case 'start-fresh': {
+        const prev = state;
+        state = emptyState();
+        save();
+        location.hash = '#mais';
+        render();
+        toast('Exemplos apagados. Preencha sua escala', () => { state = prev; save(); rerender(); });
+        const name = document.querySelector('form[data-form="profile"] input[name="name"]');
+        if (name) { name.select(); name.focus(); }
+        break;
+      }
+      case 'keep-demo':
+        state.demo = false;
+        save(); rerender();
         break;
       case 'load-demo':
         if (confirmTap(el, 'Toque de novo para substituir seus dados')) { state = demoState(); save(); rerender(); toast('Dados de exemplo carregados'); }
         break;
       case 'reset':
-        if (confirmTap(el, 'Toque de novo para apagar tudo')) { state = emptyState(); save(); location.hash = '#mais'; rerender(); toast('Dados apagados'); }
+        if (confirmTap(el, 'Toque de novo para apagar tudo')) {
+          const prev = state;
+          state = emptyState();
+          save(); location.hash = '#mais'; rerender();
+          toast('Dados apagados', () => { state = prev; save(); rerender(); });
+        }
         break;
       default:
         break;
@@ -1041,21 +1381,50 @@
   });
 
   document.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape' && !$('#notif-panel').classList.contains('hidden')) {
+    if (e.key !== 'Escape') return;
+    if (!$('#dialog').classList.contains('hidden')) { closeDialog(); return; }
+    if (ui.editing) { ui.editing = null; rerender(); return; }
+    if (!$('#notif-panel').classList.contains('hidden')) {
       $('#notif-panel').classList.add('hidden');
       $('#btn-notifications').setAttribute('aria-expanded', 'false');
       $('#btn-notifications').focus();
     }
   });
 
-  window.addEventListener('hashchange', () => render());
+  window.addEventListener('hashchange', () => { ui.editing = null; render(); });
 
-  // Atualiza à meia-noite / ao voltar para a aba (a data de "hoje" muda).
+  // Ao voltar para o app: atualiza a data de "hoje" e busca alterações de outros aparelhos.
   let lastDay = E.toISO(today());
   document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible' && E.toISO(today()) !== lastDay) { lastDay = E.toISO(today()); rerender(); }
+    if (document.visibilityState !== 'visible') return;
+    if (E.toISO(today()) !== lastDay) { lastDay = E.toISO(today()); rerender(); }
+    if (cloud.ref && !cloud.writing) pullCloud().catch(() => {});
   });
 
-  save();
+  // ---------- Tema ----------
+  // Preferência salva > tema do claude.ai (data-theme) > tema do sistema.
+  (function initTheme() {
+    let saved = null;
+    try { saved = localStorage.getItem(THEME_KEY); } catch (e) {}
+    const root = document.documentElement;
+    const host = root.getAttribute('data-theme');
+    const dark = saved ? saved === 'dark'
+      : host ? host === 'dark'
+      : !!(window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches);
+    root.classList.toggle('dark', dark);
+    new MutationObserver(() => {
+      let s = null;
+      try { s = localStorage.getItem(THEME_KEY); } catch (e) {}
+      const h = root.getAttribute('data-theme');
+      if (!s && h) { root.classList.toggle('dark', h === 'dark'); renderHeader(); }
+    }).observe(root, { attributes: true, attributeFilter: ['data-theme'] });
+  })();
+
   render();
+
+  // Recursos do claude.ai carregam depois da primeira tela.
+  if (viewer()) {
+    window.claude.use('downloads').then((d) => { downloadsCap = d; }).catch(() => {});
+    connectCloud();
+  }
 })();

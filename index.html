@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <meta name="theme-color" content="#F8F9FC">
   <title>EscalaOff — Escala Offshore</title>
   <meta name="claude:search" content="App móvel de escala de trabalho offshore embarcado: mostra se a pessoa está embarcada, de folga ou no hotel, com contagem regressiva para desembarque e embarque. Inclui calendário mensal colorido com feriados, comparação de folgas com amigos, controle financeiro mensal, cursos com vencimento e tarefas. Visual em cartões azul, verde e laranja, com tema claro e escuro.">
@@ -52,7 +52,7 @@
     <main id="view" class="flex-1 px-page-margin pt-gutter-lg grid grid-cols-1 gap-gutter-lg content-start"></main>
 
     <!-- Navegação inferior -->
-    <nav aria-label="Navegação principal" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-t border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-gutter-sm grid grid-cols-5 gap-gutter-xs">
+    <nav aria-label="Navegação principal" style="padding-bottom: calc(8px + env(safe-area-inset-bottom));" class="fixed bottom-0 left-0 right-0 max-w-md mx-auto z-30 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-t border-light-outline-variant dark:border-dark-outline-variant px-gutter-sm py-gutter-sm grid grid-cols-5 gap-gutter-xs">
       <a href="#inicio" data-route="inicio" class="nav-link flex flex-col items-center justify-center gap-gutter-xs">
         <span class="material-symbols-outlined text-[22px]" aria-hidden="true">dashboard</span>
         <span class="font-label text-label-sm">Início</span>
@@ -77,7 +77,20 @@
   </div>
 
   <!-- Toast -->
-  <div id="toast" role="status" aria-live="polite" class="hidden fixed left-1/2 -translate-x-1/2 bottom-24 z-40 px-gutter-lg py-gutter-sm rounded bg-light-inverse-surface dark:bg-dark-inverse-surface text-light-inverse-on-surface dark:text-dark-inverse-on-surface font-label text-label-lg shadow-lg"></div>
+  <div id="toast" role="status" aria-live="polite" class="hidden items-center gap-gutter-md fixed left-1/2 -translate-x-1/2 bottom-24 z-40 max-w-[calc(100vw-32px)] px-gutter-lg py-gutter-sm rounded bg-light-inverse-surface dark:bg-dark-inverse-surface text-light-inverse-on-surface dark:text-dark-inverse-on-surface font-label text-label-lg shadow-lg"></div>
+
+  <!-- Janela para copiar conteúdo quando o download não é possível -->
+  <div id="dialog" role="dialog" aria-modal="true" aria-labelledby="dialog-title" class="hidden fixed inset-0 z-50 bg-black/50 items-end sm:items-center justify-center p-page-margin">
+    <div class="w-full max-w-md rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-high border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg grid grid-cols-1 gap-gutter-md">
+      <h2 id="dialog-title" class="font-body text-title-lg text-light-on-surface dark:text-dark-on-surface"></h2>
+      <p id="dialog-hint" class="font-body text-body-md text-light-on-surface-variant dark:text-dark-on-surface-variant"></p>
+      <textarea id="dialog-text" readonly rows="8" aria-label="Conteúdo do arquivo" class="w-full rounded border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-low dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-mono text-mono-sm"></textarea>
+      <div class="grid grid-cols-2 gap-gutter-sm">
+        <button type="button" data-action="close-dialog" class="inline-flex items-center justify-center h-10 rounded border border-light-outline-variant dark:border-dark-outline-variant text-light-on-surface dark:text-dark-on-surface font-label text-label-lg">Fechar</button>
+        <button type="button" id="dialog-copy" data-action="copy-dialog" class="inline-flex items-center justify-center gap-gutter-xs h-10 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">content_copy</span>Copiar</button>
+      </div>
+    </div>
+  </div>
 
   <script src="js/engine.js"></script>
   <script src="js/app.js"></script>
