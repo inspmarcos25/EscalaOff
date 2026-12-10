@@ -35,6 +35,19 @@ O ciclo tem `dias embarcado + dias de folga`. A partir de uma data de embarque d
 
 - Site: https://escalaoff.netlify.app — no celular, use "Adicionar à tela inicial" para instalar como app (funciona offline).
 
+## Contas e login
+
+No site publicado, a primeira tela é o login (abas Entrar, Cadastrar e Recuperar):
+
+- **Continuar com Google**: botão oficial do Google; o servidor confere o token no Google antes de abrir a sessão.
+- **E-mail e senha**: senha guardada com PBKDF2 (210 mil iterações); 5 erros seguidos bloqueiam por 15 minutos.
+- **Recuperar**: sem envio de e-mail; no cadastro aparece um código de recuperação de uso único.
+- **Usar sem conta**: os dados ficam só no aparelho.
+
+Os dados de cada conta ficam no Netlify Blobs (`netlify/functions/api.mjs`, lógica em `netlify/lib/core.mjs`), e aparecem em todos os aparelhos em que a pessoa entrar.
+
+Para ativar o Google: crie um "ID do cliente OAuth" do tipo **Aplicativo da Web** no Google Cloud Console, com a origem `https://escalaoff.netlify.app`, e grave o ID na variável de ambiente `GOOGLE_CLIENT_ID` do site no Netlify.
+
 ## Como rodar
 
 É um site estático: abra `index.html` no navegador ou sirva a pasta:

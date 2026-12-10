@@ -1,5 +1,5 @@
 /* EscalaOff — funcionamento offline. Rede primeiro (para receber atualizações), cache como reserva. */
-const CACHE = 'escalaoff-v4';
+const CACHE = 'escalaoff-v5';
 const SHELL = ['./', './index.html', './css/app.css', './js/engine.js', './js/app.js', './manifest.webmanifest', './icon.svg', './icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {
@@ -17,6 +17,7 @@ self.addEventListener('fetch', (e) => {
   const sameOrigin = url.origin === self.location.origin;
   const fonts = /fonts\.(googleapis|gstatic)\.com$/.test(url.hostname);
   if (!sameOrigin && !fonts) return;
+  if (sameOrigin && url.pathname.startsWith('/api/')) return; // dados da conta: sempre direto da rede
   e.respondWith(
     fetch(req)
       .then((res) => {

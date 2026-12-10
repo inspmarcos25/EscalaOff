@@ -27,12 +27,15 @@
 </head>
 <body class="bg-light-surface dark:bg-dark-surface text-light-on-surface dark:text-dark-on-surface font-body antialiased selection:bg-light-embarcado-container selection:text-light-on-embarcado-container">
 
-  <div class="min-h-screen flex flex-col max-w-md mx-auto bg-light-surface dark:bg-dark-surface pb-24">
+  <!-- Tela de entrada (login com Google ou e-mail) -->
+  <div id="auth" class="hidden min-h-screen max-w-md mx-auto px-page-margin py-gutter-xl flex-col justify-center gap-gutter-lg" style="padding-bottom: calc(24px + env(safe-area-inset-bottom));"></div>
+
+  <div id="app" class="min-h-screen flex flex-col max-w-md mx-auto bg-light-surface dark:bg-dark-surface pb-24">
 
     <!-- Header -->
     <header class="sticky top-0 z-20 bg-light-surface dark:bg-dark-surface border-b border-light-outline-variant dark:border-dark-outline-variant px-page-margin py-gutter-md flex items-center justify-between gap-gutter-md">
       <div class="flex items-center gap-gutter-md min-w-0">
-        <div id="avatar" aria-hidden="true" class="w-10 h-10 rounded-full shrink-0 flex items-center justify-center bg-light-embarcado-container dark:bg-dark-embarcado-container text-light-on-embarcado-container dark:text-dark-on-embarcado-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-lg"></div>
+        <div id="avatar" aria-hidden="true" class="w-10 h-10 rounded-full shrink-0 overflow-hidden flex items-center justify-center bg-light-embarcado-container dark:bg-dark-embarcado-container text-light-on-embarcado-container dark:text-dark-on-embarcado-container border border-light-outline-variant dark:border-dark-outline-variant font-label text-label-lg"></div>
         <div class="min-w-0">
           <p id="greeting" class="font-body text-body-sm text-light-on-surface-variant dark:text-dark-on-surface-variant">Bom dia,</p>
           <h1 id="user-name" class="font-body text-title-md text-light-on-surface dark:text-dark-on-surface truncate"></h1>

@@ -133,6 +133,7 @@
 
   const viewer = () => typeof window.claude === 'object' && window.claude && typeof window.claude.use === 'function';
   const cloud = { ref: null, status: viewer() ? 'connecting' : 'local', writing: false, pending: false };
+  // (no site publicado, cloud.ref aponta para a API da conta: veja "Conta" abaixo)
 
   function saveLocal() {
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
@@ -162,7 +163,8 @@
 
   const withTimeout = (promise, ms) => Promise.race([promise, new Promise((_, rej) => setTimeout(() => rej(new Error('timeout')), ms))]);
 
-  async function pullCloud() {
+  // fresh = primeiro login desta conta neste aparelho: os dados da conta têm prioridade.
+  async function pullCloud(fresh = false) {
     if (!cloud.ref) return;
     const snap = await withTimeout(cloud.ref.get(), 10000);
     if (snap.exists) {
@@ -170,22 +172,34 @@
       let remote;
       try { remote = normalize(JSON.parse(d.json)); } catch (e) { return; }
       remote.updatedAt = d.updatedAt || 0;
-      if (state.touched && (state.updatedAt || 0) > remote.updatedAt) {
+      if (!fresh && state.touched && (state.updatedAt || 0) > remote.updatedAt) {
         pushCloud(); // este aparelho tem alterações mais novas
-      } else if ((remote.updatedAt || 0) !== (state.updatedAt || 0) || !state.touched) {
+      } else if (fresh || (remote.updatedAt || 0) !== (state.updatedAt || 0) || !state.touched) {
         state = remote;
         state.touched = true;
         saveLocal();
         rerender();
       }
-    } else if (!(snap.metadata && snap.metadata.fromCache) && state.touched) {
-      pushCloud(); // primeira vez na conta: envia o que já existe neste aparelho
+    } else if (!(snap.metadata && snap.metadata.fromCache)) {
+      if (signedIn() && (!state.profile.name || state.profile.name === 'Seu nome') && auth.user.name) {
+        state.profile.name = auth.user.name;
+        saveLocal();
+        rerender();
+      }
+      if (state.touched) pushCloud(); // primeira vez na conta: envia o que já existe neste aparelho
     }
     cloud.status = 'synced';
   }
 
   async function connectCloud() {
-    if (!viewer()) { cloud.status = 'local'; return; }
+    if (!viewer()) {
+      if (!signedIn()) { cloud.status = 'local'; return; }
+      cloud.ref = apiRef();
+      cloud.status = 'connecting';
+      try { await pullCloud(); } catch (e) { if (cloud.ref) cloud.status = 'error'; }
+      updateSyncLabel();
+      return;
+    }
     try {
       const [db, user] = await Promise.all([window.claude.use('db'), window.claude.use('user')]);
       if (!db || !user) { cloud.status = 'local'; updateSyncLabel(); return; }
@@ -207,13 +221,429 @@
   };
 
   function syncLabel() {
-    const st = SYNC_TEXT[cloud.status];
+    const st = cloud.status === 'synced' && !viewer() && signedIn()
+      ? { icon: 'cloud_done', text: `Sincronizado com sua conta (${esc(auth.user.email)})` }
+      : cloud.status === 'error' && !viewer() ? { icon: 'cloud_off', text: 'Sem conexão: salvo neste aparelho, sincroniza quando a internet voltar' }
+      : cloud.status === 'local' && !viewer() ? { icon: 'smartphone', text: 'Salvo apenas neste aparelho (entre na conta para sincronizar)' }
+      : SYNC_TEXT[cloud.status];
     return `<span class="material-symbols-outlined text-[16px]" aria-hidden="true">${st.icon}</span><span>${st.text}</span>`;
   }
 
   function updateSyncLabel() {
     const el = document.getElementById('sync-status');
     if (el) el.innerHTML = syncLabel();
+  }
+
+  // ---------- Conta: login com Google ou e-mail e senha (site publicado) ----------
+  //  A sessão fica no aparelho; os dados vão para a conta no servidor (/api/data),
+  //  para aparecerem em todos os aparelhos em que você entrar.
+
+  const AUTH_KEY = 'escalaoff_auth_v1';
+  const OWNER_KEY = 'escalaoff_owner_v1';
+  const hosted = () => !viewer() && /^https?:$/.test(location.protocol);
+
+  function loadAuth() {
+    try {
+      const a = JSON.parse(localStorage.getItem(AUTH_KEY) || 'null');
+      if (a && a.token && a.expires > Date.now()) return a;
+      if (a && a.mode === 'local') return a;
+    } catch (e) {}
+    return null;
+  }
+
+  let auth = loadAuth();
+  const signedIn = () => !!(auth && auth.token);
+
+  function setAuth(a) {
+    auth = a;
+    try { if (a) localStorage.setItem(AUTH_KEY, JSON.stringify(a)); else localStorage.removeItem(AUTH_KEY); } catch (e) {}
+  }
+
+  async function api(path, { method = 'GET', body, token } = {}) {
+    const headers = {};
+    if (body !== undefined) headers['content-type'] = 'application/json';
+    if (token) headers.authorization = 'Bearer ' + token;
+    let res;
+    try {
+      res = await withTimeout(fetch('/api/' + path, { method, headers, body: body === undefined ? undefined : JSON.stringify(body), cache: 'no-store' }), 20000);
+    } catch (e) {
+      throw Object.assign(new Error('rede'), { code: 'rede' });
+    }
+    let data = null;
+    try { data = await res.json(); } catch (e) {}
+    if (!res.ok || !data) throw Object.assign(new Error('erro'), { code: (data && data.error) || (res.status === 404 ? 'sem_servidor' : 'erro'), status: res.status, data });
+    return data;
+  }
+
+  // Mesmo formato do documento do claude.ai, para reaproveitar pushCloud/pullCloud.
+  function apiRef() {
+    const guard = (e) => { if (e.status === 401) sessionExpired(); throw e; };
+    return {
+      async get() {
+        const d = await api('data', { token: auth.token }).catch(guard);
+        return { exists: !!d.exists, data: () => ({ json: d.json, updatedAt: d.updatedAt }), metadata: {} };
+      },
+      async set(doc) { await api('data', { method: 'PUT', body: doc, token: auth.token }).catch(guard); },
+    };
+  }
+
+  const authUi = { tab: 'entrar', error: '', email: '', clientId: undefined, gisReady: false, recovery: null, busy: false };
+  const authVisible = () => !$('#auth').classList.contains('hidden');
+
+  const AUTH_ERRORS = {
+    credenciais_invalidas: 'E-mail ou senha incorretos.',
+    email_ja_cadastrado: 'Este e-mail já tem conta. Use a aba Entrar.',
+    senha_curta: 'A senha precisa ter pelo menos 8 caracteres.',
+    email_invalido: 'Confira o e-mail digitado.',
+    codigo_invalido: 'E-mail ou código de recuperação incorretos.',
+    muitas_tentativas: 'Muitas tentativas erradas. Aguarde 15 minutos e tente de novo.',
+    google_nao_configurado: 'O login com Google ainda não foi ativado neste site. Use e-mail e senha.',
+    token_expirado: 'O login do Google expirou. Tente de novo.',
+    email_nao_verificado: 'Esta conta Google não tem e-mail verificado.',
+    rede: 'Sem conexão com o servidor. Verifique a internet e tente de novo.',
+    sem_servidor: 'O servidor de contas não está disponível neste endereço. Use o app em escalaoff.netlify.app.',
+  };
+  const authError = (code) => AUTH_ERRORS[code] || 'Não foi possível concluir agora. Tente de novo.';
+
+  function showAuth(message = '') {
+    authUi.error = message;
+    authUi.recovery = null;
+    $('#app').classList.add('hidden');
+    $('#auth').classList.remove('hidden');
+    $('#auth').classList.add('flex');
+    document.title = 'Entrar — EscalaOff';
+    renderAuth();
+    loadGoogle();
+  }
+
+  function hideAuth() {
+    $('#auth').classList.add('hidden');
+    $('#auth').classList.remove('flex');
+    $('#app').classList.remove('hidden');
+    render();
+  }
+
+  function sessionExpired() {
+    if (!signedIn()) return;
+    setAuth(null);
+    cloud.ref = null;
+    cloud.status = 'local';
+    showAuth('Sua sessão expirou. Entre de novo para continuar sincronizando.');
+  }
+
+  const GOOGLE_G = '<svg width="18" height="18" viewBox="0 0 48 48" aria-hidden="true"><path fill="#FFC107" d="M43.6 20.5H42V20H24v8h11.3C33.7 32.7 29.2 36 24 36c-6.6 0-12-5.4-12-12s5.4-12 12-12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 12.9 4 4 12.9 4 24s8.9 20 20 20 20-8.9 20-20c0-1.3-.1-2.4-.4-3.5z"/><path fill="#FF3D00" d="m6.3 14.7 6.6 4.8C14.7 15.1 19 12 24 12c3.1 0 5.8 1.2 7.9 3.1l5.7-5.7C34 6.1 29.3 4 24 4 16.3 4 9.7 8.3 6.3 14.7z"/><path fill="#4CAF50" d="M24 44c5.2 0 9.9-2 13.4-5.2l-6.2-5.2C29.2 35.1 26.7 36 24 36c-5.2 0-9.6-3.3-11.3-8l-6.5 5C9.5 39.6 16.2 44 24 44z"/><path fill="#1976D2" d="M43.6 20.5H42V20H24v8h11.3c-.8 2.2-2.2 4.2-4.1 5.6l6.2 5.2C37 39.2 44 34 44 24c0-1.3-.1-2.4-.4-3.5z"/></svg>';
+
+  function pwField(name, label, autocomplete, placeholder = '') {
+    return `<label class="${C.label}">${label}
+      <span class="relative block">
+        <input name="${name}" type="password" required minlength="${name === 'password' ? 8 : 1}" autocomplete="${autocomplete}" placeholder="${placeholder}" class="${C.input} pr-12">
+        <button type="button" data-action="auth-eye" aria-label="Mostrar senha" class="absolute right-1 top-1/2 -translate-y-1/2 ${C.btnIcon}"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">visibility</span></button>
+      </span>
+    </label>`;
+  }
+
+  function emailField() {
+    return `<label class="${C.label}">E-mail
+      <input name="email" type="email" required autocomplete="email" inputmode="email" value="${esc(authUi.email)}" placeholder="voce@exemplo.com" class="${C.input}">
+    </label>`;
+  }
+
+  function authFormHtml() {
+    const submit = (text) => `<button type="submit" class="${C.btnPrimary} h-11 w-full">${text}</button>`;
+    if (authUi.tab === 'cadastrar') {
+      return `<form data-form="auth-register" class="grid grid-cols-1 gap-gutter-md" novalidate>
+        <label class="${C.label}">Nome
+          <input name="name" type="text" required autocomplete="name" maxlength="80" placeholder="Como quer ser chamado" class="${C.input}">
+        </label>
+        ${emailField()}
+        ${pwField('password', 'Senha (mínimo 8 caracteres)', 'new-password')}
+        ${submit('Criar conta')}
+      </form>`;
+    }
+    if (authUi.tab === 'recuperar') {
+      return `<form data-form="auth-recover" class="grid grid-cols-1 gap-gutter-md" novalidate>
+        <p class="font-body text-body-sm ${C.muted}">Use o código de recuperação que apareceu quando você criou a conta. Contas do Google são recuperadas pelo próprio Google.</p>
+        ${emailField()}
+        <label class="${C.label}">Código de recuperação
+          <input name="code" type="text" required autocomplete="one-time-code" autocapitalize="characters" spellcheck="false" placeholder="XXXX-XXXX-XXXX-XXXX" class="${C.input} font-mono uppercase">
+        </label>
+        ${pwField('password', 'Nova senha (mínimo 8 caracteres)', 'new-password')}
+        ${submit('Trocar senha e entrar')}
+      </form>`;
+    }
+    return `<form data-form="auth-login" class="grid grid-cols-1 gap-gutter-md" novalidate>
+      ${emailField()}
+      ${pwField('password', 'Senha', 'current-password')}
+      ${submit('Entrar na conta')}
+    </form>`;
+  }
+
+  function renderAuth() {
+    const el = $('#auth');
+    const tabs = [['entrar', 'Entrar'], ['cadastrar', 'Cadastrar'], ['recuperar', 'Recuperar']];
+    const header = `
+      <header class="flex items-center justify-between gap-gutter-md">
+        <div class="flex items-center gap-gutter-md min-w-0">
+          <span class="w-12 h-12 shrink-0 rounded-lg flex items-center justify-center bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary">
+            <span class="material-symbols-outlined text-[28px]" style="font-variation-settings:'FILL' 1" aria-hidden="true">sailing</span>
+          </span>
+          <div class="min-w-0">
+            <h1 class="font-body text-title-lg ${C.strong}">EscalaOff</h1>
+            <p class="font-body text-body-sm ${C.muted}">Sua escala e vida pessoal em sincronia</p>
+          </div>
+        </div>
+        <div class="flex items-center gap-gutter-sm shrink-0">
+          <button type="button" data-action="auth-skip" aria-label="Voltar e usar sem conta" title="Usar sem conta" class="${C.btnOutline} !px-0 w-11 h-11"><span class="material-symbols-outlined text-[22px]" aria-hidden="true">arrow_back</span></button>
+          <button type="button" data-action="toggle-theme" aria-label="Alternar tema claro ou escuro" class="${C.btnOutline} !px-0 w-11 h-11"><span class="material-symbols-outlined text-[22px]" aria-hidden="true">${document.documentElement.classList.contains('dark') ? 'light_mode' : 'dark_mode'}</span></button>
+        </div>
+      </header>`;
+
+    if (authUi.recovery) {
+      el.innerHTML = `${header}
+        <section class="${C.card} rounded-xl">
+          <span class="material-symbols-outlined text-[32px] ${C.primaryText}" aria-hidden="true">key</span>
+          <h2 class="font-body text-title-md ${C.strong}">Guarde seu código de recuperação</h2>
+          <p class="font-body text-body-md ${C.muted}">É a única forma de trocar a senha se você esquecer. Anote ou salve em um lugar seguro: ele não aparece de novo.</p>
+          <p id="recovery-code" class="text-center font-mono text-mono-md tracking-widest p-gutter-md rounded bg-light-surface-container dark:bg-dark-surface-container ${C.strong} select-all">${esc(authUi.recovery)}</p>
+          <button type="button" data-action="auth-copy-code" class="${C.btnOutline}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">content_copy</span>Copiar código</button>
+          <button type="button" data-action="auth-continue" class="${C.btnPrimary} h-11">Já guardei, continuar</button>
+        </section>`;
+      return;
+    }
+
+    el.innerHTML = `${header}
+      <section class="${C.card} rounded-xl">
+        <div role="tablist" aria-label="Acesso" class="grid grid-cols-3 gap-1 p-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border border-light-outline-variant dark:border-dark-outline-variant">
+          ${tabs.map(([id, label]) => {
+            const on = authUi.tab === id;
+            return `<button type="button" role="tab" aria-selected="${on}" data-action="auth-tab" data-tab="${id}" class="h-9 rounded font-label text-label-lg transition-colors duration-state-change ${on
+              ? 'bg-light-surface-container-lowest dark:bg-dark-surface-container-high shadow-sm ' + C.strong
+              : C.muted + ' hover:' + C.strong.split(' ')[0]}">${label}</button>`;
+          }).join('')}
+        </div>
+
+        <div id="google-slot" class="grid grid-cols-1 min-h-[44px]">
+          <button type="button" data-action="auth-google" class="${C.btnOutline} h-11 w-full gap-gutter-sm bg-light-surface-container dark:bg-dark-surface-container">${GOOGLE_G}<span>Continuar com Google</span></button>
+        </div>
+
+        <div class="flex items-center gap-gutter-sm" aria-hidden="true">
+          <span class="flex-1 border-t ${C.divider}"></span>
+          <span class="font-body text-body-sm ${C.muted}">ou com e-mail e senha</span>
+          <span class="flex-1 border-t ${C.divider}"></span>
+        </div>
+
+        <p id="auth-error" role="alert" class="${authUi.error ? '' : 'hidden '}font-body text-body-sm p-gutter-sm rounded bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container">${esc(authUi.error)}</p>
+
+        ${authFormHtml()}
+      </section>
+
+      <footer class="grid grid-cols-1 gap-gutter-sm text-center">
+        <p class="font-body text-body-sm ${C.muted}">Autenticação segura OAuth 2.0 • Senhas criptografadas</p>
+        <button type="button" data-action="auth-skip" class="font-label text-label-md ${C.primaryText} underline underline-offset-4">Usar sem conta (dados só neste aparelho)</button>
+      </footer>`;
+    mountGoogleButton();
+  }
+
+  // Botão oficial do Google (Google Identity Services)
+  function mountGoogleButton() {
+    const slot = $('#google-slot');
+    if (!slot || !authUi.gisReady || !(window.google && google.accounts && google.accounts.id)) return;
+    const width = Math.min(400, Math.max(200, Math.round(slot.clientWidth)));
+    const box = document.createElement('div');
+    box.className = 'flex justify-center';
+    try {
+      google.accounts.id.renderButton(box, {
+        type: 'standard', theme: document.documentElement.classList.contains('dark') ? 'filled_black' : 'outline',
+        size: 'large', text: 'continue_with', shape: 'rectangular', logo_alignment: 'center', width, locale: 'pt-BR',
+      });
+      slot.replaceChildren(box);
+    } catch (e) {}
+  }
+
+  function loadGoogle() {
+    if (authUi.clientId === undefined) {
+      authUi.clientId = null;
+      api('config').then((c) => { authUi.clientId = c.googleClientId || null; loadGoogle(); }).catch(() => {});
+      return;
+    }
+    if (!authUi.clientId || authUi.gisReady) { mountGoogleButton(); return; }
+    const init = () => {
+      try {
+        google.accounts.id.initialize({ client_id: authUi.clientId, callback: onGoogleCredential, ux_mode: 'popup', auto_select: false, cancel_on_tap_outside: true, use_fedcm_for_prompt: true });
+        authUi.gisReady = true;
+        mountGoogleButton();
+      } catch (e) {}
+    };
+    if (window.google && window.google.accounts && window.google.accounts.id) { init(); return; }
+    if (document.getElementById('gis-script')) return;
+    const s = document.createElement('script');
+    s.id = 'gis-script';
+    s.src = 'https://accounts.google.com/gsi/client';
+    s.async = true;
+    s.onload = init;
+    s.onerror = () => { authUi.clientId = null; };
+    document.head.appendChild(s);
+  }
+
+  function setAuthError(msg) {
+    authUi.error = msg;
+    const el = $('#auth-error');
+    if (!el) return;
+    el.textContent = msg;
+    el.classList.toggle('hidden', !msg);
+  }
+
+  async function onGoogleCredential(resp) {
+    setAuthError('');
+    try {
+      const data = await api('login', { method: 'POST', body: { credential: resp && resp.credential } });
+      finishLogin(data);
+    } catch (e) {
+      setAuthError(authError(e.code));
+    }
+  }
+
+  async function submitAuthForm(form) {
+    if (authUi.busy) return;
+    const fd = new FormData(form);
+    const kind = form.dataset.form;
+    const email = String(fd.get('email') || '').trim();
+    const password = String(fd.get('password') || '');
+    authUi.email = email;
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(email)) { setAuthError(AUTH_ERRORS.email_invalido); form.email.focus(); return; }
+    if (kind === 'auth-register' && !String(fd.get('name') || '').trim()) { setAuthError('Informe seu nome.'); form.name.focus(); return; }
+    if (kind === 'auth-recover' && String(fd.get('code') || '').replace(/[^a-z0-9]/gi, '').length < 16) { setAuthError('O código tem 16 letras e números (XXXX-XXXX-XXXX-XXXX).'); form.code.focus(); return; }
+    if (!password || (kind !== 'auth-login' && password.length < 8)) { setAuthError(kind === 'auth-login' ? 'Informe a senha.' : AUTH_ERRORS.senha_curta); form.password.focus(); return; }
+
+    const btn = form.querySelector('[type=submit]');
+    const label = btn.textContent;
+    authUi.busy = true;
+    btn.disabled = true;
+    btn.textContent = 'Aguarde…';
+    setAuthError('');
+    try {
+      const path = { 'auth-login': 'login-email', 'auth-register': 'register', 'auth-recover': 'recover' }[kind];
+      const body = kind === 'auth-register' ? { name: fd.get('name'), email, password }
+        : kind === 'auth-recover' ? { email, code: fd.get('code'), password } : { email, password };
+      const data = await api(path, { method: 'POST', body });
+      authUi.busy = false;
+      finishLogin(data);
+    } catch (e) {
+      authUi.busy = false;
+      btn.disabled = false;
+      btn.textContent = label;
+      setAuthError(authError(e.code));
+    }
+  }
+
+  function finishLogin(data) {
+    let owner = null;
+    try { owner = localStorage.getItem(OWNER_KEY); } catch (e) {}
+    const sameOwner = owner && owner === data.user.email;
+    setAuth({ token: data.token, expires: data.expires, user: data.user });
+    try { localStorage.setItem(OWNER_KEY, data.user.email); } catch (e) {}
+    cloud.ref = apiRef();
+    cloud.status = 'connecting';
+    authUi.pendingFresh = !sameOwner;
+    if (data.recoveryCode) { authUi.recovery = data.recoveryCode; renderAuth(); return; }
+    enterApp();
+  }
+
+  function enterApp() {
+    authUi.recovery = null;
+    hideAuth();
+    const first = (auth.user.name || auth.user.email).split(/\s+/)[0];
+    toast(`Olá, ${first}! Conta conectada`);
+    pullCloud(!!authUi.pendingFresh).catch(() => { if (cloud.ref) cloud.status = 'error'; }).finally(() => { authUi.pendingFresh = false; updateSyncLabel(); });
+  }
+
+  async function logout() {
+    for (let i = 0; i < 30 && (cloud.writing || cloud.pending); i++) await new Promise((r) => setTimeout(r, 100));
+    const token = auth && auth.token;
+    if (token) api('logout', { method: 'POST', token }).catch(() => {});
+    try { if (window.google && google.accounts && google.accounts.id) google.accounts.id.disableAutoSelect(); } catch (e) {}
+    setAuth(null);
+    cloud.ref = null;
+    cloud.status = 'local';
+    state = demoState();
+    try { localStorage.removeItem(STORAGE_KEY); localStorage.removeItem(OWNER_KEY); } catch (e) {}
+    location.hash = '#inicio';
+    showAuth();
+    toast('Você saiu da conta');
+  }
+
+  function authAction(action, el) {
+    switch (action) {
+      case 'auth-tab': {
+        const input = $('#auth input[name=email]');
+        if (input) authUi.email = input.value.trim();
+        authUi.tab = el.dataset.tab;
+        authUi.error = '';
+        renderAuth();
+        const first = $('#auth form input');
+        if (first) first.focus();
+        return true;
+      }
+      case 'auth-eye': {
+        const input = el.parentElement.querySelector('input');
+        const show = input.type === 'password';
+        input.type = show ? 'text' : 'password';
+        el.setAttribute('aria-label', show ? 'Ocultar senha' : 'Mostrar senha');
+        el.querySelector('.material-symbols-outlined').textContent = show ? 'visibility_off' : 'visibility';
+        return true;
+      }
+      case 'auth-google':
+        if (authUi.clientId === null) setAuthError(AUTH_ERRORS.google_nao_configurado);
+        else setAuthError('Carregando o Google… tente de novo em instantes.');
+        loadGoogle();
+        return true;
+      case 'auth-skip':
+        setAuth({ mode: 'local' });
+        hideAuth();
+        toast('Usando sem conta: os dados ficam só neste aparelho');
+        return true;
+      case 'auth-copy-code':
+        copyText(authUi.recovery, 'Código copiado');
+        return true;
+      case 'auth-continue':
+        enterApp();
+        return true;
+      case 'open-login':
+        authUi.tab = 'entrar';
+        showAuth();
+        return true;
+      case 'logout':
+        if (confirmTap(el, 'Toque de novo para sair')) logout();
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  function accountCard() {
+    if (viewer()) return '';
+    if (signedIn()) {
+      const u = auth.user;
+      const pic = u.picture
+        ? `<img src="${esc(u.picture)}" alt="" referrerpolicy="no-referrer" class="w-12 h-12 rounded-full object-cover shrink-0">`
+        : `<span class="w-12 h-12 rounded-full shrink-0 flex items-center justify-center bg-light-embarcado-container dark:bg-dark-embarcado-container text-light-on-embarcado-container dark:text-dark-on-embarcado-container font-label text-label-lg">${esc((u.name || u.email)[0].toUpperCase())}</span>`;
+      return `<article class="${C.card}">
+        ${sectionHeader('Conta', u.provider === 'google' ? 'Entrou com Google' : 'Entrou com e-mail e senha')}
+        <div class="flex items-center gap-gutter-md min-w-0">
+          ${pic}
+          <div class="min-w-0">
+            <p class="font-body text-body-md ${C.strong} truncate">${esc(u.name || u.email)}</p>
+            <p class="font-body text-body-sm ${C.muted} truncate">${esc(u.email)}</p>
+          </div>
+        </div>
+        <button type="button" data-action="logout" class="${C.btnOutline}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">logout</span>Sair da conta</button>
+      </article>`;
+    }
+    return `<article class="${C.card}">
+      ${sectionHeader('Conta', 'Você está usando sem conta')}
+      <p class="font-body text-body-md ${C.muted}">Entre com Google ou e-mail para guardar seus dados na nuvem e usar no celular e no computador.</p>
+      <button type="button" data-action="open-login" class="${C.btnPrimary}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">login</span>Entrar ou criar conta</button>
+    </article>`;
   }
 
   const schedOf = (p) => ({ firstEmbark: E.parseISO(p.firstEmbark), work: Number(p.work), off: Number(p.off) });
@@ -327,7 +757,9 @@
       $('#user-name').textContent = name;
     }
     const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
-    $('#avatar').textContent = initials || '?';
+    const pic = !viewer() && signedIn() && auth.user.picture;
+    if (pic) $('#avatar').innerHTML = `<img src="${esc(pic)}" alt="" referrerpolicy="no-referrer" class="w-full h-full rounded-full object-cover">`;
+    else $('#avatar').textContent = initials || '?';
 
     const n = alerts().length;
     const badge = $('#notif-badge');
@@ -1100,7 +1532,8 @@
     const courses = [...state.courses].sort((a, b) => a.expires.localeCompare(b.expires)).map((c) => {
       const cs = courseStatus(c);
       const txt = cs.days < 0 ? `Vencido há ${plural(-cs.days, 'dia', 'dias')}` : `Vence em ${plural(cs.days, 'dia', 'dias')}`;
-      return `<li class="${C.row}">
+      return `
+      ${accountCard()}<li class="${C.row}">
         <div class="min-w-0">
           <p class="font-body text-body-md ${C.strong} truncate">${esc(c.name)}</p>
           <p class="font-body text-body-sm ${TONE_TEXT[cs.tone]}">${txt} • ${E.formatBR(E.parseISO(c.expires))}</p>
@@ -1823,6 +2256,7 @@ Script.complete();
     const form = e.target.closest('form[data-form]');
     if (!form) return;
     e.preventDefault();
+    if (form.dataset.form.startsWith('auth-')) { submitAuthForm(form); return; }
     const missing = form.querySelector('input[type=hidden][data-required]:not([value]), input[type=hidden][data-required][value=""]');
     const empty = [...form.querySelectorAll('input[type=hidden][data-required]')].find((i) => !i.value) || missing;
     if (empty) {
@@ -1887,6 +2321,7 @@ Script.complete();
     if (el && datePickerAction(el.dataset.action, el)) return;
     if (el && el.dataset.action === 'open-date') { openDatePicker(el); return; }
     if (el && el.tagName !== 'INPUT' && widgetAction(el.dataset.action, el)) return;
+    if (el && el.tagName !== 'INPUT' && authAction(el.dataset.action, el)) return;
     if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
 
     switch (el.dataset.action) {
@@ -1894,6 +2329,7 @@ Script.complete();
         const isDark = document.documentElement.classList.toggle('dark');
         try { localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light'); } catch (err) {}
         renderHeader();
+        if (authVisible()) { const i = $('#auth input[name=email]'); if (i) authUi.email = i.value.trim(); renderAuth(); }
         break;
       }
       case 'toggle-notifications': {
@@ -2081,5 +2517,9 @@ Script.complete();
   if (viewer()) {
     window.claude.use('downloads').then((d) => { downloadsCap = d; }).catch(() => {});
     connectCloud();
+  } else if (signedIn()) {
+    connectCloud();
+  } else if (hosted() && !auth) {
+    showAuth();
   }
 })();
