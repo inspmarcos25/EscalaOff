@@ -35,6 +35,13 @@ O ciclo tem `dias embarcado + dias de folga`. A partir de uma data de embarque d
 
 - Site: https://escalaoff.netlify.app — no celular, use "Adicionar à tela inicial" para instalar como app (funciona offline).
 
+## Documentos, ajustes na escala e voos
+
+- **Documentos e certificados** (`#documentos`): ASO, CBSP, HUET, NRs, STCW, CIR, passaporte, CNH e outros; status Vencido/Crítico (≤30 dias)/Atenção (≤90)/Em dia, busca, filtro Obrigatórios/Pessoais e lembretes aos 90, 60, 45 e 30 dias.
+- **Ajustes na escala** (no dia do calendário): dobra, férias, folga extra e hora extra. O motor (`Engine.getDayStatus`) aplica os ajustes por cima do ciclo e recalcula desembarque, embarque, hotel, contagens e o .ics.
+- **Meus voos** (`#voos`): voos de embarque/desembarque ligados à escala, aviso no Início, links para o painel público do offvoos.com.br (base) e para o alerta no Telegram (unidade).
+- **Radar ao vivo**: posições ADS-B da [OpenSky Network](https://openskynetwork.github.io/opensky-api/rest.html) sobre as bacias de Campos e Santos. O aparelho consulta a OpenSky direto (cota grátis por aparelho); `/api/radar` é a reserva no servidor, com cache de 60 s e uso opcional de `OPENSKY_CLIENT_ID`/`OPENSKY_CLIENT_SECRET`.
+
 ## Contas e login
 
 No site publicado, a primeira tela é o login (abas Entrar, Cadastrar e Recuperar):

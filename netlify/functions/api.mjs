@@ -6,6 +6,8 @@ export default async (req) => {
     sessions: getStore({ name: 'sessions', consistency: 'strong' }),
     userdata: getStore({ name: 'userdata', consistency: 'strong' }),
     accounts: getStore({ name: 'accounts', consistency: 'strong' }),
+    cache: getStore('cache'),
+    opensky: { clientId: process.env.OPENSKY_CLIENT_ID || '', clientSecret: process.env.OPENSKY_CLIENT_SECRET || '' },
     clientId: process.env.GOOGLE_CLIENT_ID || '',
   });
   return handle(req);

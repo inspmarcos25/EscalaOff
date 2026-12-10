@@ -71,9 +71,79 @@ export async function verifyGoogleToken(credential, { clientId, fetchFn, now }) 
   return { sub: String(info.sub), email: info.email || '', name: info.name || info.given_name || '', picture: info.picture || '' };
 }
 
+// ---------- Radar (OpenSky Network) ----------
+// Área das bacias de Santos e Campos (e parte do Espírito Santo).
+export const RADAR_BOX = { lamin: -27, lomin: -48.6, lamax: -18.5, lomax: -37 };
+const RADAR_TTL = 60 * 1000;
+const BR_REG = /^P[PRSTU][A-Z]{3}$/; // matrícula brasileira usada como indicativo (ex.: PRCGF)
+const OPENSKY_TOKEN_URL = 'https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token';
+
+export function parseStates(json, nowSec) {
+  const out = [];
+  for (const st of (json && json.states) || []) {
+    const callsign = String(st[1] || '').trim().toUpperCase();
+    const isReg = BR_REG.test(callsign);
+    const rotor = st[17] === 8;
+    if (!isReg && !(rotor && st[2] === 'Brazil')) continue;
+    if (st[5] == null || st[6] == null) continue;
+    out.push({
+      icao24: String(st[0] || ''),
+      callsign,
+      registration: isReg ? `${callsign.slice(0, 2)}-${callsign.slice(2)}` : '',
+      lat: Math.round(st[6] * 1e4) / 1e4,
+      lon: Math.round(st[5] * 1e4) / 1e4,
+      altitudeFt: st[7] != null ? Math.round(st[7] * 3.28084 / 10) * 10 : null,
+      speedKt: st[9] != null ? Math.round(st[9] * 1.94384) : null,
+      heading: st[10] != null ? Math.round(st[10]) : null,
+      onGround: !!st[8],
+      rotorcraft: rotor,
+      ageSec: Math.max(0, Math.round(nowSec - (st[4] || nowSec))),
+    });
+  }
+  return out.sort((a, b) => (a.onGround - b.onGround) || a.callsign.localeCompare(b.callsign));
+}
+
 const publicUser = (u) => ({ email: u.email, name: u.name, picture: u.picture || '', provider: u.provider });
 
-export function createHandler({ sessions, userdata, accounts, clientId, fetchFn = fetch, now = Date.now }) {
+export function createHandler({ sessions, userdata, accounts, cache, clientId, opensky = {}, fetchFn = fetch, now = Date.now }) {
+  async function openskyToken() {
+    if (!opensky.clientId || !opensky.clientSecret) return null;
+    const saved = cache && (await cache.get('opensky-token', { type: 'json' }));
+    if (saved && saved.expires > now() + 30000) return saved.token;
+    const res = await fetchFn(OPENSKY_TOKEN_URL, {
+      method: 'POST',
+      headers: { 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ grant_type: 'client_credentials', client_id: opensky.clientId, client_secret: opensky.clientSecret }).toString(),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!res.ok) return null;
+    const j = await res.json();
+    if (cache) await cache.setJSON('opensky-token', { token: j.access_token, expires: now() + (j.expires_in || 1800) * 1000 });
+    return j.access_token;
+  }
+
+  async function radar() {
+    const saved = cache && (await cache.get('radar', { type: 'json' }));
+    if (saved && now() - saved.fetchedAt < RADAR_TTL) return json(200, saved.body);
+    try {
+      const qs = new URLSearchParams(Object.entries(RADAR_BOX).map(([k, v]) => [k, String(v)]).concat([['extended', '1']]));
+      const token = await openskyToken().catch(() => null);
+      const res = await fetchFn('https://opensky-network.org/api/states/all?' + qs, {
+        headers: token ? { authorization: 'Bearer ' + token } : {},
+        signal: AbortSignal.timeout(8000),
+      });
+      if (!res.ok) throw new Error('opensky_' + res.status);
+      const data = await res.json();
+      const time = data.time || Math.round(now() / 1000);
+      const body = { time, source: 'OpenSky Network', box: RADAR_BOX, aircraft: parseStates(data, time) };
+      if (cache) await cache.setJSON('radar', { fetchedAt: now(), body });
+      return json(200, body);
+    } catch (e) {
+      if (saved && now() - saved.fetchedAt < 15 * 60 * 1000) return json(200, { ...saved.body, stale: true });
+      return json(502, { error: 'radar_indisponivel', detail: String(e && e.message || e).slice(0, 80) });
+    }
+  }
+
   async function openSession(user) {
     const token = randomHex(32);
     const expires = now() + SESSION_DAYS * 864e5;
@@ -110,6 +180,8 @@ export function createHandler({ sessions, userdata, accounts, clientId, fetchFn 
       if (route === 'config' && req.method === 'GET') {
         return json(200, { googleClientId: clientId || null });
       }
+
+      if (route === 'radar' && req.method === 'GET') return await radar();
 
       if (req.method === 'POST' && ['login', 'register', 'login-email', 'recover'].includes(route)) {
         const { body, error } = await readBody(req);

@@ -88,3 +88,51 @@ test('ICS válido com eventos de dia inteiro', () => {
   assert.match(ics, /DTSTART;VALUE=DATE:20261229\r\nDTEND;VALUE=DATE:20261230\r\nSUMMARY:Hotel/);
   assert.equal((ics.match(/BEGIN:VEVENT/g) || []).length, 6);
 });
+
+// ---------- Ajustes na escala ----------
+const base = { firstEmbark: new Date(2026, 11, 2), work: 14, off: 14 }; // embarque 02/12, desembarque 16/12, hotel 29/12, embarque 30/12
+const withAdj = (...adjust) => Object.assign({}, base, { adjust: adjust.map(([type, a, b]) => ({ type, start: a, end: b || a })) });
+
+test('sem ajustes, o cálculo por varredura bate com o aritmético', () => {
+  const vazio = Object.assign({}, base, { adjust: [] });
+  for (let i = -40; i < 60; i++) {
+    const d = E.addDays(new Date(2026, 11, 10), i);
+    const a = E.cycleSummary(d, base);
+    const b = E.cycleSummary(d, Object.assign({}, base, { adjust: [{ type: 'FERIAS', start: new Date(2000, 0, 1), end: new Date(2000, 0, 1) }] }));
+    assert.deepEqual([a.daysToEmbark, a.daysToDisembark, a.daysToHotel], [b.daysToEmbark, b.daysToDisembark, b.daysToHotel], E.toISO(d));
+    const s1 = E.getDayStatus(d, base); const s2 = E.getDayStatus(d, vazio);
+    assert.deepEqual([s1.type, s1.dayInPhase, s1.phaseTotal], [s2.type, s2.dayInPhase, s2.phaseTotal]);
+  }
+});
+
+test('dobra estende o embarque e empurra o desembarque', () => {
+  const s = withAdj(['DOBRA', new Date(2026, 11, 16), new Date(2026, 11, 18)]);
+  const st = E.getDayStatus(new Date(2026, 11, 17), s);
+  assert.deepEqual([st.type, st.dobra, st.dayInPhase, st.phaseTotal], ['EMBARCADO', true, 16, 17]);
+  const c = E.cycleSummary(new Date(2026, 11, 10), s);
+  assert.equal(E.toISO(c.disembarkDate), '2026-12-19');
+  assert.equal(E.getDayStatus(new Date(2026, 11, 10), s).phaseTotal, 17);
+  const m = E.monthStats(2026, 11, s);
+  assert.equal(m.DOBRA, 3);
+  assert.equal(m.EMBARCADO, 14 + 3 + 2); // 02-15, 16-18 (dobra), 30-31
+});
+
+test('férias contam como livres e folga extra antecipa o desembarque', () => {
+  const f = withAdj(['FERIAS', new Date(2026, 11, 30), new Date(2027, 0, 12)]);
+  assert.equal(E.getDayStatus(new Date(2027, 0, 5), f).type, 'FERIAS');
+  assert.equal(E.toISO(E.cycleSummary(new Date(2026, 11, 20), f).embarkDate), '2027-01-27');
+  const ranges = E.commonOffRanges(new Date(2026, 11, 16), 50, [f]);
+  assert.equal(ranges[0].days, 13 + 14 + 14); // 16/12 → 25/01: o hotel de 29/12 vira folga, pois não há embarque em 30/12
+  const g = withAdj(['FOLGA', new Date(2026, 11, 14), new Date(2026, 11, 15)]);
+  assert.equal(E.toISO(E.cycleSummary(new Date(2026, 11, 10), g).disembarkDate), '2026-12-14');
+  const ms = E.milestones(new Date(2026, 11, 1), 31, g).map((x) => x.type + E.toISO(x.date));
+  assert.ok(ms.includes('DESEMBARQUE2026-12-14'));
+});
+
+test('ICS com ajustes vira sequências de dias', () => {
+  const s = withAdj(['DOBRA', new Date(2026, 11, 16), new Date(2026, 11, 17)]);
+  const ics = E.buildICS(s, { from: new Date(2026, 11, 10), days: 20, now: new Date(Date.UTC(2026, 11, 10)) });
+  assert.match(ics, /DTSTART;VALUE=DATE:20261202\r\nDTEND;VALUE=DATE:20261216\r\nSUMMARY:Embarcado/);
+  assert.match(ics, /DTSTART;VALUE=DATE:20261216\r\nDTEND;VALUE=DATE:20261218\r\nSUMMARY:Dobra/);
+  assert.match(ics, /DTSTART;VALUE=DATE:20261218\r\nDTEND;VALUE=DATE:20261229\r\nSUMMARY:Folga/);
+});

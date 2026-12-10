@@ -56,13 +56,18 @@
     return `${pad(date.getDate())}/${pad(date.getMonth() + 1)}`;
   }
 
-  /** sched = { firstEmbark: Date, work: number, off: number } */
-  function getDayStatus(date, sched) {
+  /**
+   * sched = { firstEmbark: Date, work: number, off: number, adjust?: [{ start: Date, end: Date, type }] }
+   * adjust (opcional) são ajustes manuais que valem por cima do ciclo, do dia `start` ao dia `end` (inclusive):
+   *   DOBRA  → trabalha embarcado num dia que seria de folga/hotel
+   *   FERIAS → férias (conta como dia livre)
+   *   FOLGA  → folga num dia que seria embarcado (ex.: desembarque antecipado)
+   */
+  function baseStatus(date, sched) {
     const { work, off } = sched;
     const cycleLen = work + off;
     const delta = diffDays(sched.firstEmbark, date);
     const pos = ((delta % cycleLen) + cycleLen) % cycleLen;
-
     if (pos < work) {
       return { type: 'EMBARCADO', dayInPhase: pos + 1, phaseTotal: work, pos };
     }
@@ -72,13 +77,68 @@
     return { type: 'FOLGA', dayInPhase: pos - work + 1, phaseTotal: off, pos };
   }
 
+  const hasAdjust = (sched) => !!(sched.adjust && sched.adjust.length);
+
+  function overrideOn(date, sched) {
+    if (!hasAdjust(sched)) return null;
+    const t = startOfDay(date).getTime();
+    let hit = null;
+    for (const a of sched.adjust) if (t >= a.start.getTime() && t <= a.end.getTime()) hit = a; // o último cadastrado vale
+    return hit;
+  }
+
+  function overriddenStatus(date, sched) {
+    const b = baseStatus(date, sched);
+    const o = overrideOn(date, sched);
+    if (!o) return b;
+    if (o.type === 'DOBRA') return Object.assign(b, { type: 'EMBARCADO', dobra: true, adjusted: true, base: baseStatus(date, sched).type });
+    if (o.type === 'FERIAS') return Object.assign(b, { type: 'FERIAS', adjusted: true });
+    if (o.type === 'FOLGA') return Object.assign(b, { type: 'FOLGA', extra: true, adjusted: true });
+    return b;
+  }
+
+  function rawStatus(date, sched) {
+    const st = overriddenStatus(date, sched);
+    // Só é "hotel" se o dia seguinte for mesmo de embarque (férias ou folga extra cancelam o hotel).
+    if (st.type === 'HOTEL' && hasAdjust(sched) && overriddenStatus(addDays(date, 1), sched).type !== 'EMBARCADO') {
+      return Object.assign(st, { type: 'FOLGA', adjusted: true });
+    }
+    return st;
+  }
+
+  const isOffType = (t) => t === 'FOLGA' || t === 'FERIAS' || t === 'HOTEL';
+
+  function getDayStatus(date, sched) {
+    const st = rawStatus(date, sched);
+    if (!hasAdjust(sched)) return st;
+    // Com ajustes, "dia X de Y" é contado no período real (embarcado ou livre) em volta da data.
+    if (st.type === 'HOTEL') return Object.assign(st, { dayInPhase: 1, phaseTotal: 1 });
+    const embarked = st.type === 'EMBARCADO';
+    const same = (d) => { const ty = rawStatus(d, sched).type; return embarked ? ty === 'EMBARCADO' : isOffType(ty); };
+    let back = 0;
+    while (back < 400 && same(addDays(date, -(back + 1)))) back++;
+    let fwd = 0;
+    while (fwd < 400 && same(addDays(date, fwd + 1))) fwd++;
+    return Object.assign(st, { dayInPhase: back + 1, phaseTotal: back + fwd + 1 });
+  }
+
   /** Resumo do ciclo atual: status de hoje e distâncias (em dias) até os próximos marcos. */
   function cycleSummary(today, sched) {
     const info = getDayStatus(today, sched);
     const cycleLen = sched.work + sched.off;
-    const daysToEmbark = cycleLen - info.pos;
-    const daysToHotel = cycleLen - 1 - info.pos;
-    const daysToDisembark = info.type === 'EMBARCADO' ? sched.work - info.pos : daysToEmbark + sched.work;
+    let daysToEmbark, daysToHotel, daysToDisembark;
+    if (!hasAdjust(sched)) {
+      daysToEmbark = cycleLen - info.pos;
+      daysToHotel = cycleLen - 1 - info.pos;
+      daysToDisembark = info.type === 'EMBARCADO' ? sched.work - info.pos : daysToEmbark + sched.work;
+    } else {
+      const LIMIT = cycleLen * 4 + 800;
+      const emb = (i) => rawStatus(addDays(today, i), sched).type === 'EMBARCADO';
+      const find = (from, fn) => { for (let i = from; i < LIMIT; i++) if (fn(i)) return i; return LIMIT; };
+      daysToEmbark = find(1, (i) => emb(i) && !emb(i - 1));
+      daysToDisembark = find(1, (i) => !emb(i) && emb(i - 1));
+      daysToHotel = find(0, (i) => rawStatus(addDays(today, i), sched).type === 'HOTEL');
+    }
     return {
       info,
       cycleLen,
@@ -151,36 +211,41 @@
     return out;
   }
 
-  /** Contagem de dias por status em um mês. */
+  /** Contagem de dias por status em um mês (DOBRA conta também como EMBARCADO). */
   function monthStats(year, month, sched) {
-    const stats = { EMBARCADO: 0, FOLGA: 0, HOTEL: 0 };
+    const stats = { EMBARCADO: 0, FOLGA: 0, HOTEL: 0, FERIAS: 0, DOBRA: 0 };
     const days = new Date(year, month + 1, 0).getDate();
     for (let d = 1; d <= days; d++) {
-      stats[getDayStatus(new Date(year, month, d), sched).type]++;
+      const st = rawStatus(new Date(year, month, d), sched);
+      stats[st.type]++;
+      if (st.dobra) stats.DOBRA++;
     }
     return stats;
   }
 
-  /** Marcos (embarque, desembarque, hotel) dentro de um intervalo. */
+  /** Marcos (embarque, desembarque, hotel) dentro de um intervalo, pelas mudanças reais de status. */
   function milestones(start, days, sched) {
     const out = [];
+    let prev = rawStatus(addDays(start, -1), sched).type === 'EMBARCADO';
     for (let i = 0; i < days; i++) {
       const d = addDays(start, i);
-      const st = getDayStatus(d, sched);
-      if (st.pos === 0) out.push({ date: d, type: 'EMBARQUE' });
-      else if (st.pos === sched.work) out.push({ date: d, type: 'DESEMBARQUE' });
+      const st = rawStatus(d, sched);
+      const emb = st.type === 'EMBARCADO';
+      if (emb && !prev) out.push({ date: d, type: 'EMBARQUE' });
+      else if (!emb && prev) out.push({ date: d, type: 'DESEMBARQUE' });
       else if (st.type === 'HOTEL') out.push({ date: d, type: 'HOTEL' });
+      prev = emb;
     }
     return out;
   }
 
-  /** Intervalos em que todas as escalas informadas estão de FOLGA ao mesmo tempo. */
+  /** Intervalos em que todas as escalas informadas estão livres (folga ou férias) ao mesmo tempo. */
   function commonOffRanges(start, days, scheds) {
     const ranges = [];
     let cur = null;
     for (let i = 0; i < days; i++) {
       const d = addDays(start, i);
-      const ok = scheds.every((s) => getDayStatus(d, s).type === 'FOLGA');
+      const ok = scheds.every((s) => { const t = rawStatus(d, s).type; return t === 'FOLGA' || t === 'FERIAS'; });
       if (ok) {
         if (!cur) cur = { start: d, end: d, days: 0 };
         cur.end = d;
@@ -241,6 +306,23 @@
       );
     };
 
+    if (hasAdjust(sched)) {
+      // Com ajustes: um evento por sequência de dias com o mesmo status.
+      const NAMES = { EMBARCADO: `Embarcado${suffix}`, FOLGA: 'Folga', HOTEL: 'Hotel (pré-embarque)', FERIAS: 'Férias' };
+      const kind = (d) => { const st = rawStatus(d, sched); return st.dobra ? 'DOBRA' : st.type; };
+      let runStart = from;
+      while (kind(addDays(runStart, -1)) === kind(from) && diffDays(runStart, from) < 400) runStart = addDays(runStart, -1);
+      let d = runStart;
+      while (d < until) {
+        const k = kind(d);
+        let e = addDays(d, 1);
+        while (kind(e) === k && diffDays(d, e) < 400) e = addDays(e, 1);
+        event(k.toLowerCase(), d, e, k === 'DOBRA' ? `Dobra (embarcado)${suffix}` : NAMES[k]);
+        d = e;
+      }
+      lines.push('END:VCALENDAR');
+      return lines.join('\r\n') + '\r\n';
+    }
     let cycleStart = addDays(from, -getDayStatus(from, sched).pos);
     while (cycleStart < until) {
       event('embarcado', cycleStart, addDays(cycleStart, work), `Embarcado${suffix}`);

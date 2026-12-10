@@ -101,3 +101,35 @@ test('sessão vencida é recusada', async () => {
   clock += 91 * 864e5;
   assert.equal((await call('GET', 'me', undefined, t)).status, 401);
 });
+
+test('radar: filtra matrículas brasileiras, converte unidades e usa cache', async () => {
+  const { parseStates } = await import('../netlify/lib/core.mjs');
+  const cache = memStore();
+  let calls = 0;
+  const sample = { time: 1000, states: [
+    ['e48a1b', 'PRCGF   ', 'Brazil', 990, 995, -40.9, -22.4, 304.8, false, 61.7, 123.4, 0, null, 320, '1234', false, 0, 8],
+    ['abc123', 'TAM3301 ', 'Brazil', 990, 999, -43.2, -23.1, 10000, false, 230, 50, 0, null, 10000, null, false, 0, 4],
+    ['e40000', 'PSBTL   ', 'Brazil', 990, 980, -41.1, -21.9, 0, true, 0, 0, 0, null, 0, null, false, 0, 0],
+    ['e40001', '', 'Brazil', 990, 980, null, null, 0, true, 0, 0, 0, null, 0, null, false, 0, 8],
+  ] };
+  const list = parseStates(sample, 1000);
+  assert.deepEqual(list.map((a) => a.registration), ['PR-CGF', 'PS-BTL']);
+  assert.deepEqual([list[0].altitudeFt, list[0].speedKt, list[0].ageSec, list[0].onGround], [1000, 120, 5, false]);
+
+  const h = createHandler({ ...{ sessions: memStore(), userdata: memStore(), accounts: memStore() }, cache, clientId: '',
+    fetchFn: async () => { calls++; return Response.json(sample); }, now: () => clock });
+  const get = () => h(new Request('https://x.app/api/radar')).then(async (r) => ({ status: r.status, body: await r.json() }));
+  const a = await get();
+  assert.equal(a.status, 200);
+  assert.equal(a.body.aircraft.length, 2);
+  await get();
+  assert.equal(calls, 1, 'segunda chamada vem do cache');
+  clock += 61 * 1000;
+  await get();
+  assert.equal(calls, 2);
+
+  const broken = createHandler({ sessions: memStore(), userdata: memStore(), accounts: memStore(), cache: memStore(), clientId: '',
+    fetchFn: async () => new Response('x', { status: 503 }), now: () => clock });
+  const r = await broken(new Request('https://x.app/api/radar'));
+  assert.equal(r.status, 502);
+});

@@ -51,6 +51,13 @@
       solid: 'bg-light-folga dark:bg-dark-folga',
       text: 'text-light-folga dark:text-dark-folga',
     },
+    FERIAS: {
+      label: 'FÉRIAS',
+      icon: 'luggage',
+      badge: 'bg-light-ferias-container dark:bg-dark-ferias-container text-light-on-ferias-container dark:text-dark-on-ferias-container',
+      solid: 'bg-light-ferias dark:bg-dark-ferias',
+      text: 'text-light-ferias dark:text-dark-ferias',
+    },
     HOTEL: {
       label: 'HOTEL',
       icon: 'hotel',
@@ -71,7 +78,7 @@
     const sched = { firstEmbark, work: 14, off: 14 };
     const disembark = E.cycleSummary(t, sched).disembarkDate;
     const monthDay = (d) => iso(new Date(t.getFullYear(), t.getMonth(), Math.min(d, t.getDate())));
-    return {
+    return normalize({
       demo: true,
       profile: { name: 'Rafael Mendes', unit: 'P-74', base: 'Santos', firstEmbark: iso(firstEmbark), work: 14, off: 14 },
       tasks: [
@@ -80,9 +87,12 @@
         { id: uid(), title: 'Separar documentos para o próximo embarque', date: iso(E.addDays(disembark, 10)), priority: 'baixa', done: false },
       ],
       courses: [
-        { id: uid(), name: 'HUET', expires: iso(E.addDays(t, 24)) },
-        { id: uid(), name: 'CBSP', expires: iso(E.addDays(t, 410)) },
-        { id: uid(), name: 'NR-35', expires: iso(E.addDays(t, 190)) },
+        { id: uid(), name: 'ASO', category: 'obrigatorio', expires: iso(E.addDays(t, 25)) },
+        { id: uid(), name: 'NR-34', category: 'obrigatorio', expires: iso(E.addDays(t, 58)) },
+        { id: uid(), name: 'HUET', category: 'obrigatorio', expires: iso(E.addDays(t, 150)) },
+        { id: uid(), name: 'NR-35', category: 'obrigatorio', expires: iso(E.addDays(t, 190)) },
+        { id: uid(), name: 'CBSP', category: 'obrigatorio', expires: iso(E.addDays(t, 410)) },
+        { id: uid(), name: 'Passaporte', category: 'pessoal', number: '', expires: iso(E.addDays(t, 260)) },
       ],
       finances: [
         { id: uid(), date: monthDay(5), desc: 'Salário', amount: 14200 },
@@ -95,7 +105,7 @@
         { id: uid(), name: 'Bruno Costa', firstEmbark: iso(E.addDays(t, -20)), work: 28, off: 28 },
         { id: uid(), name: 'Mariana Silva', firstEmbark: iso(E.addDays(t, -30)), work: 21, off: 21 },
       ],
-    };
+    });
   }
 
   function emptyState() {
@@ -105,6 +115,8 @@
       courses: [],
       finances: [],
       friends: [],
+      adjustments: [],
+      flights: [],
     };
   }
 
@@ -120,7 +132,7 @@
     const base = emptyState();
     const s = Object.assign(base, data || {});
     s.profile = Object.assign(emptyState().profile, s.profile || {});
-    ['tasks', 'courses', 'finances', 'friends'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+    ['tasks', 'courses', 'finances', 'friends', 'adjustments', 'flights'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
     return s;
   }
 
@@ -647,7 +659,18 @@
   }
 
   const schedOf = (p) => ({ firstEmbark: E.parseISO(p.firstEmbark), work: Number(p.work), off: Number(p.off) });
-  const mySched = () => schedOf(state.profile);
+  const ADJ_TYPES = {
+    dobra: { label: 'Dobra', engine: 'DOBRA', icon: 'more_time', desc: 'Fico embarcado além da escala' },
+    ferias: { label: 'Férias', engine: 'FERIAS', icon: 'luggage', desc: 'Período de férias' },
+    folga: { label: 'Folga extra', engine: 'FOLGA', icon: 'event_available', desc: 'Desembarque antecipado ou folga em dia de embarque' },
+    extra: { label: 'Hora extra', engine: null, icon: 'schedule', desc: 'Horas extras no dia (não muda a escala)' },
+  };
+  const mySched = () => Object.assign(schedOf(state.profile), {
+    adjust: state.adjustments
+      .filter((a) => ADJ_TYPES[a.type] && ADJ_TYPES[a.type].engine && a.start)
+      .map((a) => ({ type: ADJ_TYPES[a.type].engine, start: E.parseISO(a.start), end: E.parseISO(a.end && a.end >= a.start ? a.end : a.start) })),
+  });
+  const adjustmentsOn = (iso) => state.adjustments.filter((a) => a.start <= iso && (a.end || a.start) >= iso);
 
   // Estado de navegação das telas
   const ui = {
@@ -695,15 +718,69 @@
       });
   }
 
+  // Documentos: vencido (<0), crítico (≤30), atenção (≤90), em dia
   function courseStatus(course) {
     const days = E.diffDays(today(), E.parseISO(course.expires));
     let tone = 'ok';
     if (days < 0) tone = 'expired';
     else if (days <= 30) tone = 'soon';
+    else if (days <= 90) tone = 'warn';
     return { days, tone };
   }
 
+  const DOC_TONE = {
+    expired: { label: 'Vencido', pill: 'bg-light-error dark:bg-dark-error text-light-on-error dark:text-dark-on-error', bar: 'bg-light-error dark:bg-dark-error' },
+    soon: { label: 'Crítico', pill: 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container', bar: 'bg-light-error dark:bg-dark-error' },
+    warn: { label: 'Atenção', pill: 'bg-light-hotel-container dark:bg-dark-hotel-container text-light-on-hotel-container dark:text-dark-on-hotel-container', bar: 'bg-light-hotel dark:bg-dark-hotel' },
+    ok: { label: 'Em dia', pill: 'bg-light-folga-container dark:bg-dark-folga-container text-light-on-folga-container dark:text-dark-on-folga-container', bar: 'bg-light-folga dark:bg-dark-folga' },
+  };
+
+  // Modelos rápidos (o nome continua livre)
+  const DOC_PRESETS = [
+    { name: 'ASO', cat: 'obrigatorio', icon: 'medical_services' },
+    { name: 'CBSP', cat: 'obrigatorio', icon: 'sailing' },
+    { name: 'HUET', cat: 'obrigatorio', icon: 'scuba_diving' },
+    { name: 'NR-35', cat: 'obrigatorio', icon: 'height' },
+    { name: 'NR-34', cat: 'obrigatorio', icon: 'local_fire_department' },
+    { name: 'NR-33', cat: 'obrigatorio', icon: 'sensor_door' },
+    { name: 'NR-10', cat: 'obrigatorio', icon: 'bolt' },
+    { name: 'NR-37', cat: 'obrigatorio', icon: 'oil_barrel' },
+    { name: 'STCW', cat: 'obrigatorio', icon: 'anchor' },
+    { name: 'CIR', cat: 'obrigatorio', icon: 'badge' },
+    { name: 'Passaporte', cat: 'pessoal', icon: 'travel_explore' },
+    { name: 'CNH', cat: 'pessoal', icon: 'directions_car' },
+    { name: 'Vacina febre amarela', cat: 'pessoal', icon: 'vaccines' },
+  ];
+  const docIcon = (name) => {
+    const n = String(name || '').toLowerCase();
+    const hit = DOC_PRESETS.find((d) => n.startsWith(d.name.toLowerCase()) || n.includes(d.name.toLowerCase()));
+    return hit ? hit.icon : 'description';
+  };
+
+  function docSummary() {
+    const list = state.courses.map((c) => Object.assign({ c }, courseStatus(c)));
+    const total = list.length;
+    const okCount = list.filter((d) => d.tone === 'ok' || d.tone === 'warn').length;
+    const attention = list.filter((d) => d.tone !== 'ok').length;
+    const critical = list.filter((d) => d.tone === 'expired' || d.tone === 'soon').length;
+    return { list, total, okCount, attention, critical };
+  }
+
+  function linkCard(href, icon, title, subtitle, iconCls) {
+    return `<a href="${href}" class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ${C.divider} p-gutter-lg flex items-center justify-between gap-gutter-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change">
+      <span class="flex items-center gap-gutter-md min-w-0">
+        <span class="material-symbols-outlined ${iconCls} text-[24px]" aria-hidden="true">${icon}</span>
+        <span class="min-w-0">
+          <span class="block font-label text-label-lg ${C.strong}">${title}</span>
+          <span class="block font-body text-body-sm ${C.muted} truncate">${subtitle}</span>
+        </span>
+      </span>
+      <span class="material-symbols-outlined ${C.muted}" aria-hidden="true">chevron_right</span>
+    </a>`;
+  }
+
   const TONE_TEXT = {
+    warn: 'text-light-hotel dark:text-dark-hotel',
     ok: 'text-light-folga dark:text-dark-folga',
     soon: 'text-light-hotel dark:text-dark-hotel',
     expired: 'text-light-error dark:text-dark-error',
@@ -712,15 +789,22 @@
   function alerts() {
     const list = [];
     const t = today();
+    // Documentos: sempre quando vencido ou a ≤30 dias; lembretes na semana em que faltam 90, 60 e 45 dias.
     state.courses.forEach((c) => {
       const { days, tone } = courseStatus(c);
       if (tone === 'expired') list.push({ icon: 'error', tone: 'expired', text: `${c.name} vencido há ${plural(-days, 'dia', 'dias')}` });
       else if (tone === 'soon') list.push({ icon: 'verified_user', tone: 'soon', text: `${c.name} vence em ${plural(days, 'dia', 'dias')} (${E.formatBR(E.parseISO(c.expires))})` });
+      else if ([90, 60, 45].some((m) => days <= m && days > m - 7)) list.push({ icon: 'event_upcoming', tone: 'soon', text: `${c.name}: faltam ${days} dias para vencer — já dá para agendar a renovação` });
     });
     state.tasks.filter((x) => !x.done).forEach((x) => {
       if (x.date && E.parseISO(x.date) < t) list.push({ icon: 'assignment_late', tone: 'expired', text: `Tarefa atrasada: ${x.title}` });
       else if (x.priority === 'alta') list.push({ icon: 'priority_high', tone: 'expired', text: `Prioridade alta: ${x.title}` });
     });
+    const nf = nextFlight();
+    if (nf) {
+      const d = E.diffDays(t, E.parseISO(nf.date));
+      if (d >= 0 && d <= 1) list.push({ icon: nf.direction === 'volta' ? 'flight_land' : 'flight_takeoff', tone: 'soon', text: `Voo ${d === 0 ? 'hoje' : 'amanhã'}${nf.time ? ' às ' + nf.time : ''}: ${flightRoute(nf)}` });
+    }
     const s = E.cycleSummary(t, mySched());
     if (s.info.type === 'HOTEL') list.push({ icon: 'hotel', tone: 'soon', text: 'Hoje é dia de hotel — embarque amanhã' });
     else if (s.daysToHotel > 0 && s.daysToHotel <= 2) list.push({ icon: 'hotel', tone: 'soon', text: `Hotel em ${plural(s.daysToHotel, 'dia', 'dias')} (${E.formatBR(s.hotelDate)})` });
@@ -749,6 +833,12 @@
     if (currentRoute() === 'folgas') {
       $('#greeting').textContent = 'Escalas compartilhadas';
       $('#user-name').textContent = 'Comparador de Folgas';
+    } else if (currentRoute() === 'documentos') {
+      $('#greeting').textContent = 'Vencimentos e alertas';
+      $('#user-name').textContent = 'Documentos';
+    } else if (currentRoute() === 'voos') {
+      $('#greeting').textContent = 'Troca de turma';
+      $('#user-name').textContent = 'Meus voos';
     } else if (currentRoute() === 'widget') {
       $('#greeting').textContent = 'PWA & Atalhos';
       $('#user-name').textContent = 'Widget de Contagem';
@@ -788,7 +878,7 @@
 
   // ---------- Componentes ----------
 
-  const STATUS_NAME = { EMBARCADO: 'Embarcado', FOLGA: 'Folga', HOTEL: 'Hotel' };
+  const STATUS_NAME = { EMBARCADO: 'Embarcado', FOLGA: 'Folga', HOTEL: 'Hotel', FERIAS: 'Férias' };
 
   function dayCell(date, sched, { isToday = false, showWeekday = true, selected = false } = {}) {
     const st = E.getDayStatus(date, sched);
@@ -798,12 +888,16 @@
     const ring = selected
       ? 'ring-2 ring-offset-2 ring-light-on-surface dark:ring-dark-on-surface ring-offset-light-surface-container-lowest dark:ring-offset-dark-surface-container-low'
       : isToday ? 'ring-2 ring-light-primary dark:ring-dark-primary' : '';
-    const title = `${E.formatBR(date)} — ${STATUS_NAME[st.type]}${hol ? ` • ${hol.name}` : ''}${hasTask ? ' • tarefa' : ''}`;
+    const extra = state.adjustments.some((a) => a.type === 'extra' && a.start === iso);
+    const title = `${E.formatBR(date)} — ${STATUS_NAME[st.type]}${st.dobra ? ' (dobra)' : ''}${st.extra ? ' (folga extra)' : ''}${extra ? ' • hora extra' : ''}${hol ? ` • ${hol.name}` : ''}${hasTask ? ' • tarefa' : ''}`;
     return `
       <button type="button" data-action="select-day" data-date="${iso}" title="${esc(title)}" aria-label="${esc(title)}" aria-pressed="${selected}" class="relative rounded p-gutter-xs flex flex-col items-center justify-center gap-gutter-xs min-h-[44px] hover:brightness-95 dark:hover:brightness-125 transition duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-light-primary ${STATUS[st.type].badge} ${ring}">
         ${showWeekday ? `<span class="font-label text-label-sm opacity-80">${E.WEEKDAYS_SHORT[date.getDay()]}</span>` : ''}
         <span class="font-mono text-mono-sm tabular-nums">${String(date.getDate()).padStart(2, '0')}</span>
         ${hol ? '<span class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-light-error dark:bg-dark-error" aria-hidden="true"></span>' : ''}
+        ${st.dobra ? '<span class="absolute top-0.5 left-1 font-label text-[9px] leading-none font-bold" aria-hidden="true">D</span>' : ''}
+        ${st.extra ? '<span class="absolute top-0.5 left-1 font-label text-[9px] leading-none font-bold" aria-hidden="true">+</span>' : ''}
+        ${extra ? '<span class="absolute bottom-0.5 right-1 font-label text-[9px] leading-none font-bold" aria-hidden="true">HE</span>' : ''}
         ${hasTask ? '<span class="absolute bottom-1 left-1/2 -translate-x-1/2 w-1 h-1 rounded-full bg-current" aria-hidden="true"></span>' : ''}
       </button>`;
   }
@@ -847,6 +941,8 @@
       </div>`;
     return `<div class="flex flex-wrap items-center gap-gutter-md pt-gutter-xs">
       ${item(STATUS.EMBARCADO.solid, 'Embarcado')}${item(STATUS.FOLGA.solid, 'Folga')}${item(STATUS.HOTEL.solid, 'Hotel')}
+      ${state.adjustments.some((a) => a.type === 'ferias') ? item(STATUS.FERIAS.solid, 'Férias') : ''}
+      ${state.adjustments.some((a) => a.type === 'dobra') ? `<span class="font-label text-label-sm ${C.muted}"><b>D</b> dobra</span>` : ''}
       ${withHoliday ? item('bg-light-error dark:bg-dark-error w-1.5 h-1.5', 'Feriado') : ''}
     </div>`;
   }
@@ -889,7 +985,7 @@
 
   function holidayRow(h, sched) {
     const st = E.getDayStatus(h.date, sched);
-    const where = st.type === 'FOLGA' ? 'em folga' : st.type === 'HOTEL' ? 'no hotel' : 'embarcado';
+    const where = st.type === 'FOLGA' ? 'em folga' : st.type === 'FERIAS' ? 'de férias' : st.type === 'HOTEL' ? 'no hotel' : 'embarcado';
     const badge = STATUS[st.type].badge;
     return `
       <li class="flex items-center justify-between gap-gutter-sm p-gutter-sm rounded ${badge}">
@@ -918,6 +1014,40 @@
 
   // ---------- Tela: Início ----------
 
+  function heroFlight(t) {
+    const nf = nextFlight();
+    if (!nf) return '';
+    const d = E.diffDays(t, E.parseISO(nf.date));
+    if (d < 0 || d > 7) return '';
+    return `<a href="#voos" class="flex items-center justify-between gap-gutter-sm p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container hover:brightness-95">
+      <span class="flex items-center gap-gutter-xs min-w-0">
+        <span class="material-symbols-outlined text-[18px] ${C.primaryText}" aria-hidden="true">helicopter</span>
+        <span class="font-body text-body-sm ${C.strong} truncate">Voo ${d === 0 ? 'hoje' : d === 1 ? 'amanhã' : `em ${d} dias`}${nf.time ? ' às ' + nf.time : ''} • ${esc(flightRoute(nf))}</span>
+      </span>
+      <span class="material-symbols-outlined text-[18px] ${C.muted}" aria-hidden="true">chevron_right</span>
+    </a>`;
+  }
+
+  // "N embarques em 2026 • X dias a bordo • Y de dobra" até hoje
+  function yearLine(t, sched) {
+    const jan1 = new Date(t.getFullYear(), 0, 1);
+    const n = E.diffDays(jan1, t) + 1;
+    let embarks = 0, onboard = 0, dobra = 0;
+    let prev = false; // quem já estava embarcado em 1º de janeiro conta esse embarque
+    for (let i = 0; i < n; i++) {
+      const st = E.getDayStatus(E.addDays(jan1, i), sched);
+      const emb = st.type === 'EMBARCADO';
+      if (emb && !prev) embarks++;
+      if (emb) onboard++;
+      if (st.dobra) dobra++;
+      prev = emb;
+    }
+    return `<p class="flex items-center gap-gutter-xs font-body text-body-sm ${C.muted}">
+      <span class="material-symbols-outlined text-[16px]" aria-hidden="true">directions_boat</span>
+      <span>${plural(embarks, 'embarque', 'embarques')} em ${t.getFullYear()} • ${plural(onboard, 'dia', 'dias')} a bordo${dobra ? ` • ${plural(dobra, 'dia', 'dias')} de dobra` : ''}</span>
+    </p>`;
+  }
+
   function viewInicio() {
     const p = state.profile;
     const sched = mySched();
@@ -928,20 +1058,20 @@
 
     let dayLabel, caption, countdown, nextDate, progress, left, right;
     if (info.type === 'EMBARCADO') {
-      dayLabel = `Dia ${String(info.dayInPhase).padStart(2, '0')} de ${p.work}`;
-      caption = 'Contagem regressiva para o desembarque';
+      dayLabel = `Dia ${String(info.dayInPhase).padStart(2, '0')} de ${info.phaseTotal}`;
+      caption = info.dobra ? 'Em dobra • contagem para o desembarque' : 'Contagem regressiva para o desembarque';
       countdown = plural(s.daysToDisembark, 'dia', 'dias');
       nextDate = s.disembarkDate;
-      progress = info.dayInPhase / p.work;
-      left = `${plural(info.dayInPhase, 'dia cumprido', 'dias cumpridos')}`;
-      right = `${p.off} dias de folga após`;
-    } else if (info.type === 'FOLGA') {
-      dayLabel = `Dia ${String(info.dayInPhase).padStart(2, '0')} de ${p.off}`;
-      caption = 'Contagem regressiva para o próximo embarque';
+      progress = info.dayInPhase / info.phaseTotal;
+      left = `${plural(info.dayInPhase, 'dia cumprido', 'dias cumpridos')} • ${Math.round(progress * 100)}%`;
+      right = `${plural(s.daysToDisembark, 'restante', 'restantes')}`;
+    } else if (info.type === 'FOLGA' || info.type === 'FERIAS') {
+      dayLabel = `Dia ${String(info.dayInPhase).padStart(2, '0')} de ${info.phaseTotal}`;
+      caption = info.type === 'FERIAS' ? 'Férias • contagem para o próximo embarque' : 'Contagem regressiva para o próximo embarque';
       countdown = plural(s.daysToEmbark, 'dia', 'dias');
       nextDate = s.embarkDate;
-      progress = info.dayInPhase / p.off;
-      left = `${plural(info.dayInPhase, 'dia de folga', 'dias de folga')}`;
+      progress = info.dayInPhase / info.phaseTotal;
+      left = `${plural(info.dayInPhase, info.type === 'FERIAS' ? 'dia livre' : 'dia de folga', info.type === 'FERIAS' ? 'dias livres' : 'dias de folga')}`;
       right = `${plural(s.daysToEmbark, 'dia restante', 'dias restantes')}`;
     } else {
       dayLabel = 'Pré-embarque';
@@ -964,18 +1094,19 @@
     // Finanças do mês
     const fin = totals(monthEntries(new Date(t.getFullYear(), t.getMonth(), 1)));
 
-    // Curso mais próximo do vencimento
-    const nextCourse = [...state.courses].sort((a, b) => a.expires.localeCompare(b.expires))[0] || null;
+    // Documentos que precisam de atenção
+    const docs = docSummary();
+    const worst = [...docs.list].sort((a, b) => a.days - b.days)[0];
     let courseHtml;
-    if (nextCourse) {
-      const cs = courseStatus(nextCourse);
-      const tone = TONE_TEXT[cs.tone];
-      courseHtml = `
-        <p class="font-body text-title-md ${C.strong} truncate">${esc(nextCourse.name)} • ${cs.days < 0 ? 'vencido' : plural(cs.days, 'dia', 'dias')}</p>
-        <p class="font-body text-body-sm ${tone}">${cs.days < 0 ? 'Venceu' : 'Vence'} em ${E.formatBR(E.parseISO(nextCourse.expires))}</p>`;
+    if (!docs.total) {
+      courseHtml = `<p class="font-body text-title-md ${C.strong}">Nenhum documento</p>
+        <span class="font-body text-body-sm ${C.primaryText}">Cadastrar validades</span>`;
+    } else if (!docs.attention) {
+      courseHtml = `<p class="font-body text-title-md ${STATUS.FOLGA.text}">Todos em dia</p>
+        <p class="font-body text-body-sm ${C.muted}">${plural(docs.total, 'documento', 'documentos')} • próximo: ${esc(worst.c.name)} em ${plural(worst.days, 'dia', 'dias')}</p>`;
     } else {
-      courseHtml = `<p class="font-body text-title-md ${C.strong}">Nenhum curso</p>
-        <a href="#mais" class="font-body text-body-sm ${C.primaryText}">Cadastrar validade</a>`;
+      courseHtml = `<p class="font-body text-title-md ${TONE_TEXT[worst.tone]} truncate">${plural(docs.attention, 'precisa', 'precisam')} de atenção</p>
+        <p class="font-body text-body-sm ${C.muted} truncate">${esc(worst.c.name)} • ${worst.days < 0 ? 'vencido' : `vence em ${plural(worst.days, 'dia', 'dias')}`}</p>`;
     }
 
     // Tarefas + feriados
@@ -1037,6 +1168,9 @@
           </div>
         </div>
 
+        ${docs.critical ? `<a href="#documentos" class="flex items-center gap-gutter-xs p-gutter-sm rounded font-label text-label-md ${DOC_TONE.soon.pill}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">warning</span>Documentação com pendências: ${plural(docs.critical, 'item', 'itens')}</a>` : ''}
+        ${heroFlight(t)}
+        ${yearLine(t, sched)}
         <div class="grid grid-cols-3 gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
           <div class="grid grid-cols-1 gap-gutter-xs">
             <span class="font-label text-label-sm ${C.muted}">Desembarque</span>
@@ -1072,9 +1206,9 @@
           </div>
         </a>
 
-        <a href="#mais" class="h-full rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ${C.divider} p-gutter-lg flex flex-col justify-between gap-gutter-md min-w-0 hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change">
+        <a href="#documentos" class="h-full rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ${C.divider} p-gutter-lg flex flex-col justify-between gap-gutter-md min-w-0 hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change">
           <header class="flex items-center justify-between gap-gutter-xs">
-            <span class="font-label text-label-md ${C.muted}">Cursos</span>
+            <span class="font-label text-label-md ${C.muted}">Documentos</span>
             <span class="material-symbols-outlined ${STATUS.HOTEL.text} text-[18px]" aria-hidden="true">verified_user</span>
           </header>
           <div class="grid grid-cols-1 gap-gutter-xs min-w-0">${courseHtml}</div>
@@ -1123,9 +1257,11 @@
     const st = E.getDayStatus(date, sched);
     const hol = E.holidayOn(date);
     const phase = st.type === 'HOTEL' ? 'Véspera do embarque' : `Dia ${st.dayInPhase} de ${st.phaseTotal}`;
-    let milestone = '';
-    if (st.pos === 0) milestone = 'Dia de embarque';
-    else if (st.pos === sched.work) milestone = 'Dia de desembarque (1º dia de folga)';
+    const ms = E.milestones(date, 1, sched)[0];
+    let milestone = ms && ms.type === 'EMBARQUE' ? 'Dia de embarque' : ms && ms.type === 'DESEMBARQUE' ? 'Dia de desembarque (1º dia de folga)' : '';
+    if (st.dobra) milestone = [milestone, 'Dia de dobra'].filter(Boolean).join(' • ');
+    if (st.extra) milestone = [milestone, 'Folga extra'].filter(Boolean).join(' • ');
+    const dayAdj = adjustmentsOn(ui.selectedDay);
     const dayTasks = state.tasks.filter((x) => x.date === ui.selectedDay);
     const isRef = state.profile.firstEmbark === ui.selectedDay;
     return `
@@ -1146,11 +1282,19 @@
         </div>
         ${milestone ? `<p class="font-body text-body-md ${C.strong}">${milestone}</p>` : ''}
         ${hol ? `<p class="font-body text-body-md text-light-error dark:text-dark-error">${esc(hol.name)} — ${hol.optional ? 'ponto facultativo' : 'feriado nacional'}</p>` : ''}
+        ${dayAdj.length ? `<ul class="grid grid-cols-1 gap-gutter-sm">${dayAdj.map(adjustRow).join('')}</ul>` : ''}
         <ul class="grid grid-cols-1 gap-gutter-sm">${dayTasks.map((x) => taskRow(x, { deletable: true })).join('')}</ul>
         <form data-form="day-task" class="flex gap-gutter-sm">
           <input name="title" required maxlength="80" class="${C.input}" placeholder="Nova tarefa neste dia" aria-label="Nova tarefa neste dia">
           <button type="submit" aria-label="Adicionar tarefa" class="${C.btnPrimary} px-gutter-md shrink-0"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span></button>
         </form>
+        <details id="adjust-day" class="pt-gutter-sm border-t ${C.divider} group" ${ui.adjustOpen ? 'open' : ''}>
+          <summary class="flex items-center justify-between cursor-pointer list-none font-label text-label-lg ${C.primaryText}">
+            <span class="inline-flex items-center gap-gutter-xs"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">edit_calendar</span>Ajustar escala: dobra, férias, folga, hora extra</span>
+            <span class="material-symbols-outlined text-[20px] group-open:rotate-180 transition-transform" aria-hidden="true">expand_more</span>
+          </summary>
+          <div class="pt-gutter-md">${ui.editing && ui.editing.kind === 'adjustments' ? `<p class="font-body text-body-sm ${C.muted}">Editando um ajuste na lista abaixo.</p>` : adjustForm(null, ui.selectedDay)}</div>
+        </details>
         <div class="pt-gutter-sm border-t ${C.divider} grid grid-cols-1 gap-gutter-xs">
           ${isRef
             ? `<p class="font-body text-body-sm ${C.muted}">Este é o seu embarque de referência.</p>`
@@ -1158,6 +1302,52 @@
                <p class="font-body text-body-sm ${C.muted}">Use quando a escala atrasar ou adiantar: o ciclo passa a contar a partir desta data.</p>`}
         </div>
       </article>`;
+  }
+
+  function adjustRange(a) {
+    if (a.type === 'extra' || !a.end || a.end === a.start) return E.formatBR(E.parseISO(a.start));
+    const n = E.diffDays(E.parseISO(a.start), E.parseISO(a.end)) + 1;
+    return `${E.formatShort(E.parseISO(a.start))} a ${E.formatBR(E.parseISO(a.end))} • ${plural(n, 'dia', 'dias')}`;
+  }
+
+  function adjustRow(a) {
+    const t = ADJ_TYPES[a.type] || ADJ_TYPES.dobra;
+    const tone = a.type === 'ferias' ? STATUS.FERIAS.badge : a.type === 'folga' ? STATUS.FOLGA.badge : a.type === 'dobra' ? STATUS.EMBARCADO.badge : 'bg-light-surface-container-low dark:bg-dark-surface-container ' + C.strong;
+    const hours = a.type === 'extra' && a.hours ? ` • ${String(a.hours).replace('.', ',')} h` : '';
+    return `<li class="flex items-center justify-between gap-gutter-sm p-gutter-sm rounded ${tone}">
+      <div class="flex items-center gap-gutter-sm min-w-0">
+        <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">${t.icon}</span>
+        <div class="min-w-0">
+          <p class="font-label text-label-lg truncate">${t.label}${hours}</p>
+          <p class="font-body text-body-sm opacity-90 truncate">${adjustRange(a)}${a.note ? ` • ${esc(a.note)}` : ''}</p>
+        </div>
+      </div>
+      <div class="flex shrink-0">${rowActions('adjustments', a.id, 'ajuste')}</div>
+    </li>`;
+  }
+
+  function adjustForm(a, defaultDay) {
+    const type = a ? a.type : 'dobra';
+    return `<form data-form="adjust" class="grid grid-cols-2 gap-gutter-sm">
+      <fieldset class="col-span-2 grid grid-cols-2 gap-gutter-xs">
+        <legend class="sr-only">Tipo de ajuste</legend>
+        ${Object.entries(ADJ_TYPES).map(([k, t]) => `
+          <label class="flex items-center gap-gutter-xs p-gutter-sm rounded border ${C.divider} cursor-pointer has-[:checked]:border-light-primary dark:has-[:checked]:border-dark-primary has-[:checked]:bg-light-primary-container dark:has-[:checked]:bg-dark-primary-container">
+            <input type="radio" name="type" value="${k}" ${k === type ? 'checked' : ''} class="text-light-primary dark:text-dark-primary">
+            <span class="font-label text-label-md ${C.strong}">${t.label}</span>
+          </label>`).join('')}
+      </fieldset>
+      <label class="${C.label}">De${dateField('start', a ? a.start : defaultDay, true)}</label>
+      <label class="${C.label}">Até (último dia)${dateField('end', a ? (a.end || a.start) : defaultDay, false)}</label>
+      <label class="${C.label}">Horas extras
+        <input name="hours" type="number" inputmode="decimal" min="0" max="24" step="0.5" value="${a && a.hours ? a.hours : ''}" placeholder="Só p/ hora extra" class="${C.input}">
+      </label>
+      <label class="${C.label}">Observação
+        <input name="note" maxlength="80" value="${esc(a ? a.note || '' : '')}" placeholder="Opcional" class="${C.input}">
+      </label>
+      <p class="col-span-2 font-body text-body-sm ${C.muted}">Dobra: fica embarcado em dias de folga. Folga extra: desembarque antecipado. O ciclo normal continua depois do ajuste.</p>
+      ${formButtons('adjustments', a, 'Salvar ajuste', 'edit_calendar', true)}
+    </form>`;
   }
 
   function viewEscala() {
@@ -1177,6 +1367,8 @@
     }
 
     const stats = E.monthStats(y, mo, sched);
+    const monthKey = `${y}-${String(mo + 1).padStart(2, '0')}`;
+    const extraHours = state.adjustments.filter((a) => a.type === 'extra' && a.start.startsWith(monthKey)).reduce((sum, a) => sum + (Number(a.hours) || 0), 0);
     const first = new Date(y, mo, 1);
     const events = E.milestones(first, daysInMonth, sched);
     const hols = E.holidaysBetween(first, daysInMonth);
@@ -1233,13 +1425,28 @@
 
       <section class="grid grid-cols-3 gap-gutter-sm">
         ${statBox('EMBARCADO', 'Embarcado')}${statBox('FOLGA', 'Folga')}${statBox('HOTEL', 'Hotel')}
+        ${stats.FERIAS ? statBox('FERIAS', 'Férias') : ''}
+        ${stats.DOBRA ? `<div class="rounded p-gutter-sm grid grid-cols-1 gap-gutter-xs ${STATUS.EMBARCADO.badge}"><span class="font-label text-label-sm">Dobra</span><span class="font-headline text-headline-md tabular-nums">${stats.DOBRA}</span></div>` : ''}
+        ${extraHours ? `<div class="rounded p-gutter-sm grid grid-cols-1 gap-gutter-xs bg-light-surface-container dark:bg-dark-surface-container ${C.strong}"><span class="font-label text-label-sm">Horas extras</span><span class="font-headline text-headline-md tabular-nums">${String(extraHours).replace('.', ',')}</span></div>` : ''}
       </section>
+
+      ${adjustmentsCard()}
 
       <article class="${C.card}">
         ${sectionHeader('Eventos do mês', 'Embarques, desembarques, hotel e feriados')}
         <ul class="grid grid-cols-1 gap-gutter-sm">${eventRows || emptyRow('Nenhum evento neste mês.')}</ul>
       </article>
     `;
+  }
+
+  function adjustmentsCard() {
+    const list = [...state.adjustments].sort((a, b) => b.start.localeCompare(a.start));
+    const editing = editingItem('adjustments');
+    return `<article class="${C.card}" id="adjustments-card">
+      ${sectionHeader('Ajustes da escala', 'Dobras, férias, folgas extras e horas extras')}
+      <ul class="grid grid-cols-1 gap-gutter-sm">${list.map(adjustRow).join('') || emptyRow('Nenhum ajuste. Toque em um dia do calendário para ajustar.')}</ul>
+      ${editing ? adjustForm(editing) : ''}
+    </article>`;
   }
 
   // ---------- Tela: Folgas (comparador) ----------
@@ -1274,7 +1481,7 @@
   }
 
   function freeOn(date, people) {
-    return people.filter((p) => E.getDayStatus(date, p.sched).type === 'FOLGA');
+    return people.filter((p) => ['FOLGA', 'FERIAS'].includes(E.getDayStatus(date, p.sched).type));
   }
 
   function coverageOf(date, people) {
@@ -1529,24 +1736,14 @@
 
   function viewMais() {
     const p = state.profile;
-    const courses = [...state.courses].sort((a, b) => a.expires.localeCompare(b.expires)).map((c) => {
-      const cs = courseStatus(c);
-      const txt = cs.days < 0 ? `Vencido há ${plural(-cs.days, 'dia', 'dias')}` : `Vence em ${plural(cs.days, 'dia', 'dias')}`;
-      return `
-      ${accountCard()}<li class="${C.row}">
-        <div class="min-w-0">
-          <p class="font-body text-body-md ${C.strong} truncate">${esc(c.name)}</p>
-          <p class="font-body text-body-sm ${TONE_TEXT[cs.tone]}">${txt} • ${E.formatBR(E.parseISO(c.expires))}</p>
-        </div>
-        <div class="flex shrink-0">${rowActions('courses', c.id, 'curso')}</div>
-      </li>`;
-    }).join('');
-
-    const ce = editingItem('courses');
     const te = editingItem('tasks');
     const tasks = [...pendingTasks(), ...state.tasks.filter((x) => x.done)].map((x) => taskRow(x, { deletable: true })).join('');
 
+    const docs = docSummary();
     return `
+      ${accountCard()}
+      ${linkCard('#documentos', 'badge', 'Documentos e certificados', docs.total ? `${docs.okCount} de ${docs.total} em dia${docs.attention ? ` • ${docs.attention} precisam de atenção` : ''}` : 'ASO, CBSP, HUET, NRs, passaporte…', docs.attention ? 'text-light-error dark:text-dark-error' : C.primaryText)}
+      ${linkCard('#voos', 'helicopter', 'Meus voos', flightSubtitle(), C.primaryText)}
       <a href="#widget" class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ${C.divider} p-gutter-lg flex items-center justify-between gap-gutter-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change">
         <span class="flex items-center gap-gutter-md min-w-0">
           <span class="material-symbols-outlined ${C.primaryText} text-[24px]" aria-hidden="true">widgets</span>
@@ -1568,16 +1765,6 @@
           <label class="${C.label}">Dias de folga<input name="off" type="number" min="2" max="120" required value="${p.off}" class="${C.input}"></label>
           <label class="${C.label} col-span-2">Data de um embarque (referência)${dateField('firstEmbark', esc(p.firstEmbark), true)}</label>
           <button type="submit" class="${C.btnPrimary} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>Salvar</button>
-        </form>
-      </article>
-
-      <article class="${C.card}">
-        ${sectionHeader('Cursos e certificações', 'Alertas a partir de 30 dias do vencimento')}
-        <ul class="grid grid-cols-1 gap-gutter-sm">${courses || emptyRow('Nenhum curso cadastrado.')}</ul>
-        <form data-form="course" class="grid grid-cols-2 gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
-          <label class="${C.label}">Curso<input name="name" required maxlength="40" value="${esc(ce ? ce.name : '')}" class="${C.input}" placeholder="Ex.: HUET"></label>
-          <label class="${C.label}">Vencimento${dateField('expires', esc(ce ? ce.expires : ''), true)}</label>
-          ${formButtons('courses', ce, 'Adicionar curso', 'add', false)}
         </form>
       </article>
 
@@ -1611,6 +1798,314 @@
         <p class="font-body text-body-sm ${C.muted}">No Google Agenda: Configurações → Importar e exportar → selecione o arquivo .ics.</p>
       </article>
     `;
+  }
+
+  // ---------- Tela: Documentos e certificados ----------
+
+  const DOC_FILTERS = { todos: 'Todos', obrigatorio: 'Obrigatórios', pessoal: 'Pessoais' };
+
+  function docRow(d) {
+    const c = d.c;
+    const tone = DOC_TONE[d.tone];
+    const when = d.days < 0 ? `Venceu há ${plural(-d.days, 'dia', 'dias')}` : d.days === 0 ? 'Vence hoje' : `Vence em ${plural(d.days, 'dia', 'dias')}`;
+    const extra = [c.number ? `Nº ${esc(c.number)}` : '', c.note ? esc(c.note) : ''].filter(Boolean).join(' • ');
+    return `<li data-doc-name="${esc(String(c.name).toLowerCase())} ${esc(String(c.number || '').toLowerCase())}" class="relative flex items-center gap-gutter-sm p-gutter-sm pl-gutter-md rounded bg-light-surface-container-low dark:bg-dark-surface-container overflow-hidden">
+      <span class="absolute left-0 top-0 bottom-0 w-1 ${tone.bar}" aria-hidden="true"></span>
+      <span class="w-10 h-10 shrink-0 rounded flex items-center justify-center bg-light-surface-container-lowest dark:bg-dark-surface-container-high ${TONE_TEXT[d.tone]}">
+        <span class="material-symbols-outlined text-[20px]" aria-hidden="true">${docIcon(c.name)}</span>
+      </span>
+      <div class="min-w-0 flex-1">
+        <p class="font-label text-label-lg ${C.strong} truncate">${esc(c.name)}</p>
+        <p class="font-body text-body-sm ${C.muted}">${when} • ${E.formatBR(E.parseISO(c.expires))}</p>
+        ${extra ? `<p class="font-body text-body-sm ${C.muted} truncate">${extra}</p>` : ''}
+      </div>
+      <span class="shrink-0 px-gutter-sm py-[2px] rounded-full font-label text-label-sm ${tone.pill}">${tone.label}</span>
+      <div class="flex shrink-0 -mr-gutter-xs">${rowActions('courses', c.id, 'documento')}</div>
+    </li>`;
+  }
+
+  function viewDocumentos() {
+    const sum = docSummary();
+    const filter = ui.docFilter || 'todos';
+    const shown = sum.list
+      .filter((d) => filter === 'todos' || (d.c.category || 'obrigatorio') === filter)
+      .sort((a, b) => a.days - b.days);
+    const pct = sum.total ? Math.round((sum.okCount / sum.total) * 100) : 0;
+    const ce = editingItem('courses');
+    const cat = ce ? ce.category || 'obrigatorio' : (filter === 'pessoal' ? 'pessoal' : 'obrigatorio');
+
+    return `
+      <article class="${C.card}">
+        <header class="flex items-center justify-between gap-gutter-sm">
+          <h2 class="font-body text-title-md ${C.strong}">Documentação</h2>
+          <span class="font-mono text-mono-sm ${C.muted}">${sum.okCount}/${sum.total} em dia</span>
+        </header>
+        <div class="h-2 rounded-full bg-light-surface-container dark:bg-dark-surface-container overflow-hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Documentos em dia">
+          <div class="h-full rounded-full ${sum.critical ? DOC_TONE.soon.bar : DOC_TONE.ok.bar}" style="width:${pct}%"></div>
+        </div>
+        <p class="font-body text-body-sm ${C.muted}">${sum.total ? (sum.attention ? `${plural(sum.attention, 'documento precisa', 'documentos precisam')} de atenção. Avisamos aos 90, 60, 45 e 30 dias do vencimento.` : 'Tudo em dia. Avisamos aos 90, 60, 45 e 30 dias do vencimento.') : 'Cadastre seus documentos e certificados para receber os avisos de vencimento.'}</p>
+      </article>
+
+      <section class="grid grid-cols-1 gap-gutter-sm">
+        <label class="relative block">
+          <span class="sr-only">Buscar documento</span>
+          <span class="material-symbols-outlined absolute left-3 top-1/2 -translate-y-1/2 text-[20px] ${C.muted}" aria-hidden="true">search</span>
+          <input type="search" data-action="doc-search" placeholder="Buscar documento…" class="${C.input} pl-10">
+        </label>
+        <div role="tablist" aria-label="Categoria" class="grid grid-cols-3 gap-1 p-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border ${C.divider}">
+          ${Object.entries(DOC_FILTERS).map(([k, label]) => `<button type="button" role="tab" aria-selected="${filter === k}" data-action="doc-filter" data-filter="${k}" class="h-9 rounded font-label text-label-lg ${filter === k ? 'bg-light-surface-container-lowest dark:bg-dark-surface-container-high shadow-sm ' + C.strong : C.muted}">${label}</button>`).join('')}
+        </div>
+      </section>
+
+      <article class="${C.card}">
+        <ul id="doc-list" class="grid grid-cols-1 gap-gutter-sm">${shown.map(docRow).join('') || emptyRow(sum.total ? 'Nenhum documento nesta categoria.' : 'Nenhum documento cadastrado.')}</ul>
+        <p id="doc-empty-search" class="hidden font-body text-body-sm ${C.muted} text-center">Nenhum documento encontrado.</p>
+      </article>
+
+      <article class="${C.card}" id="doc-form-card">
+        ${sectionHeader(ce ? 'Editar documento' : 'Adicionar documento', ce ? esc(ce.name) : 'Toque em um modelo ou digite o nome')}
+        ${ce ? '' : `<div class="flex flex-wrap gap-gutter-xs">${DOC_PRESETS.map((d) => `<button type="button" data-action="doc-preset" data-name="${esc(d.name)}" data-cat="${d.cat}" class="inline-flex items-center gap-1 px-gutter-sm h-8 rounded-full border ${C.divider} font-label text-label-md ${C.strong} hover:bg-light-surface-container dark:hover:bg-dark-surface-container"><span class="material-symbols-outlined text-[16px]" aria-hidden="true">${d.icon}</span>${esc(d.name)}</button>`).join('')}</div>`}
+        <form data-form="course" class="grid grid-cols-2 gap-gutter-sm">
+          <label class="${C.label} col-span-2">Nome<input name="name" required maxlength="40" value="${esc(ce ? ce.name : '')}" class="${C.input}" placeholder="Ex.: ASO, NR-35, Passaporte"></label>
+          <label class="${C.label}">Categoria
+            <select name="category" class="${C.input}">
+              <option value="obrigatorio" ${cat === 'obrigatorio' ? 'selected' : ''}>Obrigatório</option>
+              <option value="pessoal" ${cat === 'pessoal' ? 'selected' : ''}>Pessoal</option>
+            </select>
+          </label>
+          <label class="${C.label}">Número (opcional)<input name="number" maxlength="30" value="${esc(ce ? ce.number || '' : '')}" class="${C.input}"></label>
+          <label class="${C.label}">Validade${dateField('expires', esc(ce ? ce.expires : ''), true)}</label>
+          <label class="${C.label}">Emissão (opcional)${dateField('issued', esc(ce ? ce.issued || '' : ''), false)}</label>
+          <label class="${C.label} col-span-2">Observação (opcional)<input name="note" maxlength="80" value="${esc(ce ? ce.note || '' : '')}" class="${C.input}" placeholder="Ex.: renovar na clínica X"></label>
+          ${formButtons('courses', ce, 'Adicionar documento', 'add', true)}
+        </form>
+      </article>`;
+  }
+
+  // ---------- Tela: Meus voos ----------
+  //  Voos de embarque/desembarque cadastrados pela pessoa, ligados à escala.
+  //  Ao vivo: radar da OpenSky Network (via /api/radar) e links para o painel público do offvoos.com.br.
+
+  const HUBS = {
+    jacarepagua: 'Jacarepaguá (RJ)', 'sao-tome': 'São Tomé (Campos)', marica: 'Maricá', 'cabo-frio': 'Cabo Frio', macae: 'Macaé',
+    vitoria: 'Vitória', aracaju: 'Aracaju', salvador: 'Salvador', fortaleza: 'Fortaleza', macapa: 'Macapá', oiapoque: 'Oiapoque', outra: 'Outra base',
+  };
+  const regKey = (r) => String(r || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const flightDate = (f) => new Date(`${f.date}T${f.time || '00:00'}:00`);
+  const unitCode = (u) => String(u || '').trim().toUpperCase().replace(/\s+/g, '');
+
+  // Rota no sentido do voo: ida = base → unidade; volta = unidade → base
+  function flightRoute(f) {
+    const base = HUBS[f.base] && f.base !== 'outra' ? HUBS[f.base].replace(/ \(.*\)$/, '') : 'Base';
+    const unit = f.dest || 'Unidade';
+    return f.direction === 'volta' ? `${unit} → ${base}` : `${base} → ${unit}`;
+  }
+
+  function sortedFlights() {
+    return [...state.flights].sort((a, b) => (a.date + (a.time || '')).localeCompare(b.date + (b.time || '')));
+  }
+
+  function nextFlight() {
+    const now = Date.now() - 3 * 3600e3; // continua como "próximo" até 3 h depois do horário
+    return sortedFlights().find((f) => flightDate(f).getTime() >= now) || null;
+  }
+
+  function flightSubtitle() {
+    const f = nextFlight();
+    if (!f) return 'Cadastre o voo do embarque e acompanhe ao vivo';
+    return `${f.direction === 'volta' ? 'Desembarque' : 'Embarque'} ${E.formatShort(E.parseISO(f.date))}${f.time ? ' ' + f.time : ''} • ${esc(flightRoute(f))}`;
+  }
+
+  function flightWhen(f) {
+    const d = E.diffDays(today(), E.parseISO(f.date));
+    const day = d === 0 ? 'Hoje' : d === 1 ? 'Amanhã' : d === -1 ? 'Ontem' : d > 0 ? `Em ${d} dias` : `Há ${-d} dias`;
+    return `${day} • ${WEEKDAYS_LONG[E.parseISO(f.date).getDay()]}, ${E.formatBR(E.parseISO(f.date))}${f.time ? ` às ${f.time}` : ''}`;
+  }
+
+  function flightRow(f, past) {
+    const dir = f.direction === 'volta';
+    return `<li class="flex items-center justify-between gap-gutter-sm p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container ${past ? 'opacity-60' : ''}">
+      <div class="flex items-center gap-gutter-sm min-w-0">
+        <span class="material-symbols-outlined text-[20px] shrink-0 ${dir ? STATUS.FOLGA.text : STATUS.EMBARCADO.text}" aria-hidden="true">${dir ? 'flight_land' : 'flight_takeoff'}</span>
+        <div class="min-w-0">
+          <p class="font-label text-label-lg ${C.strong} truncate">${esc(flightRoute(f))}</p>
+          <p class="font-body text-body-sm ${C.muted} truncate">${flightWhen(f)}${f.number ? ` • voo ${esc(f.number)}` : ''}${f.aircraft ? ` • ${esc(f.aircraft)}` : ''}</p>
+        </div>
+      </div>
+      <div class="flex shrink-0">${rowActions('flights', f.id, 'voo')}</div>
+    </li>`;
+  }
+
+  const radar = { status: 'idle', data: null, error: '', at: 0, loading: false };
+
+  // Área das bacias de Santos e Campos (igual ao servidor)
+  const RADAR_BOX = { lamin: -27, lomin: -48.6, lamax: -18.5, lomax: -37 };
+  const BR_REG = /^P[PRSTU][A-Z]{3}$/;
+
+  function parseStates(json, nowSec) {
+    const out = [];
+    ((json && json.states) || []).forEach((st) => {
+      const callsign = String(st[1] || '').trim().toUpperCase();
+      const isReg = BR_REG.test(callsign);
+      if (!isReg && !(st[17] === 8 && st[2] === 'Brazil')) return;
+      if (st[5] == null || st[6] == null) return;
+      out.push({
+        icao24: String(st[0] || ''), callsign, registration: isReg ? `${callsign.slice(0, 2)}-${callsign.slice(2)}` : '',
+        altitudeFt: st[7] != null ? Math.round(st[7] * 3.28084 / 10) * 10 : null,
+        speedKt: st[9] != null ? Math.round(st[9] * 1.94384) : null,
+        heading: st[10] != null ? Math.round(st[10]) : null,
+        onGround: !!st[8], ageSec: Math.max(0, Math.round(nowSec - (st[4] || nowSec))),
+      });
+    });
+    return out.sort((a, b) => (a.onGround - b.onGround) || a.callsign.localeCompare(b.callsign));
+  }
+
+  // 1º o próprio aparelho consulta a OpenSky (cota grátis por aparelho); se falhar, tenta o servidor do app.
+  async function fetchRadar() {
+    const qs = new URLSearchParams(Object.entries(RADAR_BOX).map(([k, v]) => [k, String(v)]).concat([['extended', '1']]));
+    try {
+      const r = await withTimeout(fetch('https://opensky-network.org/api/states/all?' + qs, { cache: 'no-store' }), 12000);
+      if (r.ok) {
+        const j = await r.json();
+        const time = j.time || Math.round(Date.now() / 1000);
+        return { time, aircraft: parseStates(j, time) };
+      }
+      if (r.status === 429) throw Object.assign(new Error('limite'), { code: 'limite' });
+    } catch (e) {
+      if (e.code === 'limite') throw e;
+    }
+    const r2 = await withTimeout(fetch('/api/radar', { cache: 'no-store' }), 15000);
+    const j2 = await r2.json().catch(() => ({}));
+    if (!r2.ok) throw Object.assign(new Error('indisponivel'), { code: 'indisponivel' });
+    return j2;
+  }
+
+  function loadRadar(force) {
+    if (radar.loading || (!force && radar.at && Date.now() - radar.at < 60000)) return;
+    radar.loading = true;
+    if (!radar.data) radar.status = 'loading';
+    fetchRadar()
+      .then((d) => { radar.data = d; radar.status = 'ok'; radar.error = ''; })
+      .catch((e) => { radar.status = 'error'; radar.error = e.code || 'indisponivel'; })
+      .finally(() => { radar.at = Date.now(); radar.loading = false; if (currentRoute() === 'voos') rerender(); });
+  }
+
+  function radarCard(f) {
+    const reg = f && regKey(f.aircraft);
+    let body;
+    if (radar.status === 'idle' || radar.status === 'loading') {
+      body = `<p class="font-body text-body-sm ${C.muted}">Buscando aeronaves no ar…</p>`;
+    } else if (radar.status === 'error') {
+      body = `<p class="font-body text-body-sm ${C.muted}">${radar.error === 'limite' ? 'Limite diário de consultas grátis da OpenSky atingido neste aparelho. Tente mais tarde.' : 'O radar da OpenSky não respondeu agora. Tente de novo em instantes.'}</p>`;
+    } else {
+      const list = radar.data.aircraft || [];
+      const mine = reg ? list.find((a) => regKey(a.callsign) === reg || regKey(a.registration) === reg) : null;
+      const row = (a) => `<li class="flex items-center justify-between gap-gutter-sm p-gutter-sm rounded ${mine && a === mine ? STATUS.EMBARCADO.badge : 'bg-light-surface-container-low dark:bg-dark-surface-container'}">
+          <div class="flex items-center gap-gutter-sm min-w-0">
+            <span class="material-symbols-outlined text-[18px] shrink-0" style="transform: rotate(${Math.round(a.heading || 0)}deg)" aria-hidden="true">navigation</span>
+            <div class="min-w-0">
+              <p class="font-mono text-mono-sm ${C.strong}">${esc(a.callsign || a.icao24)}</p>
+              <p class="font-body text-body-sm ${C.muted} truncate">${a.onGround ? 'No solo' : `${a.altitudeFt != null ? a.altitudeFt.toLocaleString('pt-BR') + ' ft' : '—'} • ${a.speedKt != null ? a.speedKt + ' kt' : '—'}`} • há ${a.ageSec}s</p>
+            </div>
+          </div>
+          <a href="https://map.opensky-network.org/?icao=${encodeURIComponent(a.icao24)}" target="_blank" rel="noopener" class="${C.btnIcon}" aria-label="Ver ${esc(a.callsign || a.icao24)} no mapa"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">map</span></a>
+        </li>`;
+      const others = list.filter((a) => a !== mine).slice(0, 8);
+      body = `${reg ? (mine
+          ? `<p class="font-label text-label-lg ${STATUS.FOLGA.text}">Sua aeronave ${esc(f.aircraft)} está ${mine.onGround ? 'no solo' : 'no ar'}</p><ul class="grid gap-gutter-xs">${row(mine)}</ul>`
+          : `<p class="font-body text-body-sm ${C.muted}">${esc(f.aircraft)} não aparece no radar agora (pode estar no solo, sem ADS-B ou fora da cobertura).</p>`)
+        : `<p class="font-body text-body-sm ${C.muted}">Informe a matrícula da aeronave no voo (ex.: PR-CGF) para destacá-la aqui.</p>`}
+        <p class="font-label text-label-md ${C.muted}">${plural(list.length, 'aeronave de matrícula brasileira', 'aeronaves de matrícula brasileira')} no ar sobre as bacias de Campos e Santos</p>
+        ${others.length ? `<ul class="grid gap-gutter-xs">${others.map(row).join('')}</ul>` : ''}
+        <p class="font-body text-body-sm ${C.muted}">Fonte: OpenSky Network, atualizado ${new Date(radar.data.time * 1000).toLocaleTimeString('pt-BR', { hour: '2-digit', minute: '2-digit' })}. A cobertura no mar é limitada.</p>`;
+    }
+    return `<article class="${C.card}">
+      ${sectionHeader('Radar ao vivo', 'Posição por ADS-B',
+        `<button type="button" data-action="radar-refresh" aria-label="Atualizar radar" class="${C.btnIcon}"><span class="material-symbols-outlined text-[20px] ${radar.loading ? 'animate-spin' : ''}" aria-hidden="true">refresh</span></button>`)}
+      ${body}
+    </article>`;
+  }
+
+  function viewVoos() {
+    const p = state.profile;
+    const sched = mySched();
+    const t = today();
+    const s = E.cycleSummary(t, sched);
+    const nf = nextFlight();
+    const fe = editingItem('flights');
+    const all = sortedFlights();
+    const upcoming = all.filter((f) => !nf || flightDate(f) >= flightDate(nf));
+    const past = all.filter((f) => !upcoming.includes(f)).reverse().slice(0, 5);
+    const embarkISO = E.toISO(s.embarkDate);
+    const disISO = E.toISO(s.disembarkDate);
+    const has = (iso, dir) => state.flights.some((f) => f.date === iso && f.direction === dir);
+    const suggest = [
+      !has(embarkISO, 'ida') ? { dir: 'ida', iso: embarkISO, label: `Embarque ${E.formatShort(s.embarkDate)}` } : null,
+      s.info.type === 'EMBARCADO' && !has(disISO, 'volta') ? { dir: 'volta', iso: disISO, label: `Desembarque ${E.formatShort(s.disembarkDate)}` } : null,
+    ].filter(Boolean);
+    const draft = fe || ui.flightDraft || { direction: 'ida', date: embarkISO, base: ui.lastBase || 'macae', dest: p.unit || '' };
+    const unit = unitCode((nf && nf.dest) || p.unit);
+    const liveBase = (nf && nf.base !== 'outra' && nf.base) || (draft.base !== 'outra' && draft.base) || 'macae';
+
+    if (currentRoute() === 'voos') setTimeout(() => loadRadar(false), 0);
+
+    const next = nf ? `
+      <article class="${C.card}">
+        <header class="flex items-center justify-between gap-gutter-sm">
+          <span class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full ${nf.direction === 'volta' ? STATUS.FOLGA.badge : STATUS.EMBARCADO.badge}">
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">${nf.direction === 'volta' ? 'flight_land' : 'flight_takeoff'}</span>
+            <span class="font-label text-label-md">${nf.direction === 'volta' ? 'DESEMBARQUE' : 'EMBARQUE'}</span>
+          </span>
+          <span class="font-mono text-mono-sm ${C.muted}">${nf.number ? 'Voo ' + esc(nf.number) : ''}</span>
+        </header>
+        <div>
+          <p class="font-body text-body-sm ${C.muted}">${flightWhen(nf)}</p>
+          <h2 class="font-headline text-headline-md ${C.strong}">${esc(flightRoute(nf))}</h2>
+          ${nf.aircraft || nf.note ? `<p class="font-body text-body-sm ${C.muted}">${[nf.aircraft && 'Aeronave ' + esc(nf.aircraft), nf.note && esc(nf.note)].filter(Boolean).join(' • ')}</p>` : ''}
+        </div>
+      </article>` : `
+      <article class="${C.card}">
+        <p class="font-body text-body-md ${C.strong}">Nenhum voo cadastrado.</p>
+        <p class="font-body text-body-sm ${C.muted}">Cadastre o voo da troca de turma para ver a contagem e acompanhar ao vivo.</p>
+      </article>`;
+
+    return `
+      ${next}
+
+      <section class="grid grid-cols-2 gap-gutter-sm">
+        <a href="https://offvoos.com.br/${liveBase}" target="_blank" rel="noopener" class="${C.btnPrimary} h-auto py-gutter-sm flex-col"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">radar</span><span>Voos ao vivo</span><span class="font-body text-body-sm opacity-90">${esc(HUBS[liveBase] || 'Base')}</span></a>
+        <a href="https://offvoos.com.br/telegram${unit ? '?unit=' + encodeURIComponent(unit) : ''}" target="_blank" rel="noopener" class="${C.btnOutline} h-auto py-gutter-sm flex-col"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">notifications_active</span><span>Alerta no Telegram</span><span class="font-body text-body-sm ${C.muted}">${unit ? esc(unit) : 'Escolha a unidade'}</span></a>
+      </section>
+      <p class="font-body text-body-sm ${C.muted} -mt-gutter-sm">Os links abrem o offvoos.com.br, painel independente com os voos do dia por base. Confirme sempre com a sua logística.</p>
+
+      ${radarCard(nf)}
+
+      <article class="${C.card}">
+        ${sectionHeader('Próximos voos', plural(upcoming.length, 'voo', 'voos'))}
+        <ul class="grid grid-cols-1 gap-gutter-sm">${upcoming.map((f) => flightRow(f, false)).join('') || emptyRow('Nenhum voo futuro.')}</ul>
+        ${past.length ? `<details><summary class="cursor-pointer font-label text-label-md ${C.muted}">Voos anteriores (${past.length})</summary><ul class="grid grid-cols-1 gap-gutter-sm pt-gutter-sm">${past.map((f) => flightRow(f, true)).join('')}</ul></details>` : ''}
+      </article>
+
+      <article class="${C.card}" id="flight-form-card">
+        ${sectionHeader(fe ? 'Editar voo' : 'Cadastrar voo', fe ? '' : 'Pela sua escala')}
+        ${!fe && suggest.length ? `<div class="flex flex-wrap gap-gutter-xs">${suggest.map((g) => `<button type="button" data-action="flight-suggest" data-dir="${g.dir}" data-date="${g.iso}" class="inline-flex items-center gap-1 px-gutter-sm h-8 rounded-full border ${C.divider} font-label text-label-md ${C.strong}"><span class="material-symbols-outlined text-[16px]" aria-hidden="true">${g.dir === 'volta' ? 'flight_land' : 'flight_takeoff'}</span>${g.label}</button>`).join('')}</div>` : ''}
+        <form data-form="flight" class="grid grid-cols-2 gap-gutter-sm">
+          <div class="col-span-2 flex p-1 rounded-lg bg-light-surface-container dark:bg-dark-surface-container border ${C.divider} gap-1">
+            <label class="flex-1 cursor-pointer"><input type="radio" name="direction" value="ida" ${draft.direction !== 'volta' ? 'checked' : ''} class="peer sr-only"><span class="block text-center py-gutter-xs rounded font-label text-label-md ${C.muted} peer-checked:bg-light-surface-container-lowest dark:peer-checked:bg-dark-surface-container-high peer-checked:${C.strong.split(' ')[0]}">Embarque (ida)</span></label>
+            <label class="flex-1 cursor-pointer"><input type="radio" name="direction" value="volta" ${draft.direction === 'volta' ? 'checked' : ''} class="peer sr-only"><span class="block text-center py-gutter-xs rounded font-label text-label-md ${C.muted} peer-checked:bg-light-surface-container-lowest dark:peer-checked:bg-dark-surface-container-high">Desembarque (volta)</span></label>
+          </div>
+          <label class="${C.label}">Data${dateField('date', draft.date || '', true)}</label>
+          <label class="${C.label}">Horário<input name="time" type="time" value="${esc(draft.time || '')}" class="${C.input}"></label>
+          <label class="${C.label}">Base (aeroporto)
+            <select name="base" class="${C.input}">${Object.entries(HUBS).map(([k, v]) => `<option value="${k}" ${draft.base === k ? 'selected' : ''}>${v}</option>`).join('')}</select>
+          </label>
+          <label class="${C.label}">Unidade (plataforma)<input name="dest" maxlength="30" value="${esc(draft.dest || '')}" class="${C.input}" placeholder="Ex.: P-74"></label>
+          <label class="${C.label}">Nº do voo (opcional)<input name="number" maxlength="20" inputmode="numeric" value="${esc(draft.number || '')}" class="${C.input}"></label>
+          <label class="${C.label}">Matrícula (opcional)<input name="aircraft" maxlength="10" value="${esc(draft.aircraft || '')}" class="${C.input} uppercase placeholder:normal-case" placeholder="Ex.: PR-CGF"></label>
+          <label class="${C.label} col-span-2">Observação (opcional)<input name="note" maxlength="80" value="${esc(draft.note || '')}" class="${C.input}" placeholder="Ex.: apresentação 1h antes"></label>
+          ${formButtons('flights', fe, 'Salvar voo', 'flight', true)}
+        </form>
+      </article>`;
   }
 
   // ---------- Tela: Widget de contagem (PWA e atalhos) ----------
@@ -1647,9 +2142,9 @@
     const type = s.info.type;
     let days, caption, nextName, nextDate, progress;
     if (type === 'EMBARCADO') {
-      days = s.daysToDisembark; caption = 'para desembarcar'; nextName = 'Desembarque'; nextDate = s.disembarkDate; progress = s.info.dayInPhase / p.work;
-    } else if (type === 'FOLGA') {
-      days = s.daysToEmbark; caption = 'para embarcar'; nextName = s.daysToHotel > 0 ? 'Hotel' : 'Embarque'; nextDate = s.daysToHotel > 0 ? s.hotelDate : s.embarkDate; progress = s.info.dayInPhase / p.off;
+      days = s.daysToDisembark; caption = 'para desembarcar'; nextName = 'Desembarque'; nextDate = s.disembarkDate; progress = s.info.dayInPhase / s.info.phaseTotal;
+    } else if (type === 'FOLGA' || type === 'FERIAS') {
+      days = s.daysToEmbark; caption = 'para embarcar'; nextName = s.daysToHotel > 0 && s.daysToHotel < s.daysToEmbark ? 'Hotel' : 'Embarque'; nextDate = nextName === 'Hotel' ? s.hotelDate : s.embarkDate; progress = s.info.dayInPhase / s.info.phaseTotal;
     } else {
       days = 1; caption = 'para embarcar'; nextName = 'Embarque'; nextDate = s.embarkDate; progress = 1;
     }
@@ -1660,7 +2155,7 @@
   function widgetPreview(style, dark) {
     const w = widgetData();
     const c = dark ? WT.dark : WT.light;
-    const st = c[w.type];
+    const st = c[w.type] || c.FOLGA;
     const chip = `<span class="inline-flex items-center px-gutter-md py-[3px] rounded-full font-label text-label-sm ${st.chip}">${STATUS[w.type].label} • ${w.p.work}x${w.p.off}</span>`;
     const dayInfo = `<span class="font-mono text-mono-sm ${c.muted}">${w.dayText}</span>`;
     const big = (size) => `<span class="font-headline ${size} ${c.fg} tabular-nums">${plural(w.days, 'dia', 'dias')}</span>`;
@@ -1696,7 +2191,7 @@
       for (let i = 0; i < 7; i++) {
         const d = E.addDays(w.t, i);
         const ty = E.getDayStatus(d, w.sched).type;
-        cells.push(`<div class="rounded flex flex-col items-center justify-center py-gutter-xs gap-[2px] ${c[ty].chip} ${i === 0 ? 'ring-2 ring-inset ' + (dark ? 'ring-dark-primary' : 'ring-light-primary') : ''}">
+        cells.push(`<div class="rounded flex flex-col items-center justify-center py-gutter-xs gap-[2px] ${(c[ty] || c.FOLGA).chip} ${i === 0 ? 'ring-2 ring-inset ' + (dark ? 'ring-dark-primary' : 'ring-light-primary') : ''}">
           <span class="font-label text-[10px] opacity-80">${E.WEEKDAYS_SHORT[d.getDay()]}</span>
           <span class="font-mono text-mono-sm tabular-nums">${String(d.getDate()).padStart(2, '0')}</span>
         </div>`);
@@ -1922,9 +2417,9 @@ Script.complete();
 
   // ---------- Rotas ----------
 
-  const ROUTES = { inicio: viewInicio, escala: viewEscala, folgas: viewFolgas, financas: viewFinancas, mais: viewMais, widget: viewWidget };
+  const ROUTES = { inicio: viewInicio, escala: viewEscala, folgas: viewFolgas, financas: viewFinancas, mais: viewMais, widget: viewWidget, documentos: viewDocumentos, voos: viewVoos };
   const ALIASES = { dashboard: 'inicio', comparador: 'folgas', '': 'inicio' };
-  const TITLES = { inicio: 'Início', escala: 'Escala', folgas: 'Folgas', financas: 'Finanças', mais: 'Mais', widget: 'Widget' };
+  const TITLES = { inicio: 'Início', escala: 'Escala', folgas: 'Folgas', financas: 'Finanças', mais: 'Mais', widget: 'Widget', documentos: 'Documentos', voos: 'Voos' };
 
   function currentRoute() {
     const h = location.hash.replace(/^#/, '');
@@ -1938,7 +2433,7 @@ Script.complete();
     $('#view').innerHTML = ROUTES[route]();
     document.title = `${TITLES[route]} — EscalaOff`;
     document.querySelectorAll('.nav-link').forEach((a) => {
-      const active = a.dataset.route === (route === 'widget' ? 'mais' : route);
+      const active = a.dataset.route === (['widget', 'documentos', 'voos'].includes(route) ? 'mais' : route);
       a.className = `nav-link flex flex-col items-center justify-center gap-gutter-xs ${active
         ? 'text-light-primary dark:text-dark-primary'
         : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'}`;
@@ -2077,14 +2572,58 @@ Script.complete();
       toast(`Lançamento ${r}`);
     },
     course(fd) {
-      const r = upsert('courses', fd, { name: String(fd.get('name')).trim(), expires: String(fd.get('expires')) });
-      toast(`Curso ${r}`);
+      const name = String(fd.get('name') || '').trim();
+      if (!name) return toast('Informe o nome do documento');
+      const issued = String(fd.get('issued') || '');
+      const expires = String(fd.get('expires'));
+      if (issued && issued > expires) return toast('A emissão precisa ser antes da validade');
+      const r = upsert('courses', fd, {
+        name, expires, issued,
+        category: fd.get('category') === 'pessoal' ? 'pessoal' : 'obrigatorio',
+        number: String(fd.get('number') || '').trim().slice(0, 30),
+        note: String(fd.get('note') || '').trim().slice(0, 80),
+      });
+      toast(`Documento ${r}`);
     },
     task(fd) {
       const data = { title: String(fd.get('title')).trim(), date: String(fd.get('date') || ''), priority: String(fd.get('priority') || 'media') };
       if (!fd.get('id')) data.done = false;
       const r = upsert('tasks', fd, data);
       toast(`Tarefa ${r === 'adicionado' ? 'adicionada' : 'atualizada'}`);
+    },
+    adjust(fd) {
+      const type = String(fd.get('type') || 'dobra');
+      const start = String(fd.get('start') || '');
+      let end = String(fd.get('end') || '') || start;
+      const hours = Number(String(fd.get('hours') || '').replace(',', '.')) || 0;
+      if (!ADJ_TYPES[type] || !start) return toast('Escolha o tipo e a data');
+      if (type === 'extra') {
+        if (!(hours > 0 && hours <= 24)) return toast('Informe as horas extras (ex.: 2 ou 1,5)');
+        end = start;
+      }
+      if (end < start) return toast('O último dia precisa ser depois do primeiro');
+      if (E.diffDays(E.parseISO(start), E.parseISO(end)) > 365) return toast('Use períodos de até 1 ano');
+      const r = upsert('adjustments', fd, { type, start, end, hours: type === 'extra' ? hours : 0, note: String(fd.get('note') || '').trim().slice(0, 80) });
+      ui.adjustOpen = false;
+      rerender();
+      toast(`${ADJ_TYPES[type].label} ${r === 'adicionado' ? 'adicionada' : 'atualizada'}: escala recalculada`);
+    },
+    flight(fd) {
+      const date = String(fd.get('date') || '');
+      if (!date) return toast('Escolha a data do voo');
+      const base = HUBS[fd.get('base')] ? String(fd.get('base')) : 'outra';
+      const data = {
+        direction: fd.get('direction') === 'volta' ? 'volta' : 'ida', date,
+        time: /^\d{2}:\d{2}$/.test(String(fd.get('time') || '')) ? String(fd.get('time')) : '',
+        base, dest: String(fd.get('dest') || '').trim().slice(0, 30),
+        number: String(fd.get('number') || '').trim().slice(0, 20),
+        aircraft: String(fd.get('aircraft') || '').trim().toUpperCase().slice(0, 10),
+        note: String(fd.get('note') || '').trim().slice(0, 80),
+      };
+      ui.lastBase = base;
+      ui.flightDraft = null;
+      const r = upsert('flights', fd, data);
+      toast(`Voo ${r === 'adicionado' ? 'cadastrado' : 'atualizado'}`);
     },
     'day-task'(fd) {
       state.tasks.push({ id: uid(), title: String(fd.get('title')).trim(), date: ui.selectedDay, priority: 'media', done: false });
@@ -2185,7 +2724,7 @@ Script.complete();
           ${cells.join('')}
         </div>
         <div class="flex flex-wrap items-center justify-center gap-gutter-md">
-          ${['EMBARCADO', 'FOLGA', 'HOTEL'].map((k) => `<span class="flex items-center gap-gutter-xs"><span class="w-1.5 h-1.5 rounded-full ${STATUS[k].solid}"></span><span class="font-label text-label-sm ${C.muted}">${STATUS_NAME[k]}</span></span>`).join('')}
+          ${['EMBARCADO', 'FOLGA', 'HOTEL', ...(state.adjustments.some((a) => a.type === 'ferias') ? ['FERIAS'] : [])].map((k) => `<span class="flex items-center gap-gutter-xs"><span class="w-1.5 h-1.5 rounded-full ${STATUS[k].solid}"></span><span class="font-label text-label-sm ${C.muted}">${STATUS_NAME[k]}</span></span>`).join('')}
           <span class="flex items-center gap-gutter-xs"><span class="font-mono text-mono-sm text-light-error dark:text-dark-error">25</span><span class="font-label text-label-sm ${C.muted}">Feriado</span></span>
         </div>`;
     } else {
@@ -2251,6 +2790,50 @@ Script.complete();
   });
 
   // ---------- Eventos ----------
+
+  // Ações de Documentos e Voos
+  function moreAction(action, el) {
+    switch (action) {
+      case 'doc-filter':
+        ui.docFilter = el.dataset.filter;
+        rerender();
+        return true;
+      case 'doc-preset': {
+        const form = document.querySelector('form[data-form="course"]');
+        if (!form) return true;
+        form.name.value = el.dataset.name;
+        form.category.value = el.dataset.cat;
+        const btn = form.querySelector('[data-action=open-date]');
+        if (btn && !form.expires.value) openDatePicker(btn);
+        return true;
+      }
+      case 'radar-refresh':
+        loadRadar(true);
+        rerender();
+        return true;
+      case 'flight-suggest':
+        ui.flightDraft = { direction: el.dataset.dir, date: el.dataset.date, base: ui.lastBase || 'macae', dest: state.profile.unit || '' };
+        rerender();
+        document.getElementById('flight-form-card').scrollIntoView({ behavior: 'smooth', block: 'start' });
+        return true;
+      default:
+        return false;
+    }
+  }
+
+  // Busca de documentos sem redesenhar a tela (mantém o teclado aberto)
+  document.addEventListener('input', (e) => {
+    if (e.target.dataset.action !== 'doc-search') return;
+    const q = e.target.value.trim().toLowerCase();
+    let shown = 0;
+    document.querySelectorAll('#doc-list [data-doc-name]').forEach((li) => {
+      const ok = !q || li.dataset.docName.includes(q);
+      li.classList.toggle('hidden', !ok);
+      if (ok) shown++;
+    });
+    const empty = $('#doc-empty-search');
+    if (empty) empty.classList.toggle('hidden', !!shown || !q);
+  });
 
   document.addEventListener('submit', (e) => {
     const form = e.target.closest('form[data-form]');
@@ -2322,6 +2905,7 @@ Script.complete();
     if (el && el.dataset.action === 'open-date') { openDatePicker(el); return; }
     if (el && el.tagName !== 'INPUT' && widgetAction(el.dataset.action, el)) return;
     if (el && el.tagName !== 'INPUT' && authAction(el.dataset.action, el)) return;
+    if (el && el.tagName !== 'INPUT' && moreAction(el.dataset.action, el)) return;
     if (!el || el.tagName === 'INPUT' || el.tagName === 'SELECT') return;
 
     switch (el.dataset.action) {
@@ -2480,6 +3064,7 @@ Script.complete();
   // Lembra se a área "Gerenciar participantes" está aberta
   document.addEventListener('toggle', (e) => {
     if (e.target.id === 'manage-participants') ui.manageOpen = e.target.open;
+    if (e.target.id === 'adjust-day') ui.adjustOpen = e.target.open;
   }, true);
 
   window.addEventListener('hashchange', () => { ui.editing = null; render(); });
