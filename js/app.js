@@ -1,0 +1,1051 @@
+/* EscalaOff — aplicação (rotas, estado, telas). Depende de window.Engine. */
+(function () {
+  'use strict';
+
+  const E = window.Engine;
+  const STORAGE_KEY = 'escalaoff_state_v1';
+  const THEME_KEY = 'offshore_theme';
+
+  // ---------- Utilidades ----------
+
+  const $ = (sel) => document.querySelector(sel);
+  const uid = () => Math.random().toString(36).slice(2, 10) + Date.now().toString(36);
+  const today = () => E.startOfDay(new Date());
+  const plural = (n, one, many) => `${n} ${Math.abs(n) === 1 ? one : many}`;
+
+  function esc(value) {
+    return String(value ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+  }
+
+  const brl = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL', maximumFractionDigits: 0 });
+  const brlCents = new Intl.NumberFormat('pt-BR', { style: 'currency', currency: 'BRL' });
+
+  // ---------- Classes reutilizadas ----------
+
+  const C = {
+    card: 'rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border border-light-outline-variant dark:border-dark-outline-variant p-gutter-lg grid grid-cols-1 gap-gutter-md',
+    muted: 'text-light-on-surface-variant dark:text-dark-on-surface-variant',
+    strong: 'text-light-on-surface dark:text-dark-on-surface',
+    primaryText: 'text-light-primary dark:text-dark-primary',
+    divider: 'border-light-outline-variant dark:border-dark-outline-variant',
+    row: 'flex items-center justify-between gap-gutter-sm p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container',
+    input: 'w-full rounded border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-body text-body-md focus:border-light-primary focus:ring-light-primary dark:focus:border-dark-primary dark:focus:ring-dark-primary',
+    label: 'grid grid-cols-1 gap-gutter-xs font-label text-label-md text-light-on-surface-variant dark:text-dark-on-surface-variant',
+    btnPrimary: 'inline-flex items-center justify-center gap-gutter-xs px-gutter-lg h-10 rounded bg-light-primary dark:bg-dark-primary text-light-on-primary dark:text-dark-on-primary font-label text-label-lg hover:opacity-90 transition-opacity duration-state-change focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-offset-2 focus-visible:ring-light-primary',
+    btnOutline: 'inline-flex items-center justify-center gap-gutter-xs px-gutter-lg h-10 rounded border border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container-low text-light-on-surface dark:text-dark-on-surface font-label text-label-lg hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change',
+    btnIcon: 'inline-flex items-center justify-center w-9 h-9 rounded text-light-on-surface-variant dark:text-dark-on-surface-variant hover:bg-light-surface-container dark:hover:bg-dark-surface-container-high transition-colors duration-state-change',
+  };
+
+  const STATUS = {
+    EMBARCADO: {
+      label: 'EMBARCADO',
+      icon: 'sailing',
+      badge: 'bg-light-embarcado-container dark:bg-dark-embarcado-container text-light-on-embarcado-container dark:text-dark-on-embarcado-container',
+      solid: 'bg-light-embarcado dark:bg-dark-embarcado',
+      text: 'text-light-embarcado dark:text-dark-embarcado',
+    },
+    FOLGA: {
+      label: 'DE FOLGA',
+      icon: 'beach_access',
+      badge: 'bg-light-folga-container dark:bg-dark-folga-container text-light-on-folga-container dark:text-dark-on-folga-container',
+      solid: 'bg-light-folga dark:bg-dark-folga',
+      text: 'text-light-folga dark:text-dark-folga',
+    },
+    HOTEL: {
+      label: 'HOTEL',
+      icon: 'hotel',
+      badge: 'bg-light-hotel-container dark:bg-dark-hotel-container text-light-on-hotel-container dark:text-dark-on-hotel-container',
+      solid: 'bg-light-hotel dark:bg-dark-hotel',
+      text: 'text-light-hotel dark:text-dark-hotel',
+    },
+  };
+
+  const PRESET_REGIMES = ['14x14', '28x28', '21x21'];
+
+  // ---------- Estado ----------
+
+  function demoState() {
+    const t = today();
+    const iso = (d) => E.toISO(d);
+    const firstEmbark = E.addDays(t, -8); // hoje = 9º dia embarcado
+    const sched = { firstEmbark, work: 14, off: 14 };
+    const disembark = E.cycleSummary(t, sched).disembarkDate;
+    const monthDay = (d) => iso(new Date(t.getFullYear(), t.getMonth(), Math.min(d, t.getDate())));
+    return {
+      profile: { name: 'Rafael Mendes', unit: 'P-74', base: 'Santos', firstEmbark: iso(firstEmbark), work: 14, off: 14 },
+      tasks: [
+        { id: uid(), title: 'Renovar exame periódico ASO', date: '', priority: 'alta', done: false },
+        { id: uid(), title: 'Confirmar transfer aeroporto Macaé', date: iso(disembark), priority: 'media', done: false },
+        { id: uid(), title: 'Separar documentos para o próximo embarque', date: iso(E.addDays(disembark, 10)), priority: 'baixa', done: false },
+      ],
+      courses: [
+        { id: uid(), name: 'HUET', expires: iso(E.addDays(t, 24)) },
+        { id: uid(), name: 'CBSP', expires: iso(E.addDays(t, 410)) },
+        { id: uid(), name: 'NR-35', expires: iso(E.addDays(t, 190)) },
+      ],
+      finances: [
+        { id: uid(), date: monthDay(5), desc: 'Salário', amount: 14200 },
+        { id: uid(), date: monthDay(6), desc: 'Aluguel', amount: -3200 },
+        { id: uid(), date: monthDay(7), desc: 'Passagens aéreas', amount: -1480 },
+        { id: uid(), date: monthDay(8), desc: 'Mercado', amount: -1100 },
+      ],
+      friends: [
+        { id: uid(), name: 'Bruno Lima', firstEmbark: iso(E.addDays(t, -14)), work: 14, off: 14 },
+        { id: uid(), name: 'Camila Rocha', firstEmbark: iso(E.addDays(t, -2)), work: 14, off: 14 },
+        { id: uid(), name: 'Diego Alves', firstEmbark: iso(E.addDays(t, -30)), work: 21, off: 21 },
+      ],
+    };
+  }
+
+  function emptyState() {
+    return {
+      profile: { name: 'Seu nome', unit: '', base: '', firstEmbark: E.toISO(today()), work: 14, off: 14 },
+      tasks: [],
+      courses: [],
+      finances: [],
+      friends: [],
+    };
+  }
+
+  function loadState() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY);
+      if (raw) return normalize(JSON.parse(raw));
+    } catch (e) {}
+    return demoState();
+  }
+
+  function normalize(data) {
+    const base = emptyState();
+    const s = Object.assign(base, data || {});
+    s.profile = Object.assign(emptyState().profile, s.profile || {});
+    ['tasks', 'courses', 'finances', 'friends'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+    return s;
+  }
+
+  let state = loadState();
+
+  function save() {
+    try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
+  }
+
+  const schedOf = (p) => ({ firstEmbark: E.parseISO(p.firstEmbark), work: Number(p.work), off: Number(p.off) });
+  const mySched = () => schedOf(state.profile);
+
+  // Estado de navegação das telas
+  const ui = {
+    escalaMonth: new Date(today().getFullYear(), today().getMonth(), 1),
+    financeMonth: new Date(today().getFullYear(), today().getMonth(), 1),
+  };
+
+  // ---------- Toast ----------
+
+  let toastTimer = null;
+  function toast(msg) {
+    const el = $('#toast');
+    el.textContent = msg;
+    el.classList.remove('hidden');
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => el.classList.add('hidden'), 2400);
+  }
+
+  // ---------- Dados derivados ----------
+
+  function pendingTasks() {
+    return state.tasks
+      .filter((t) => !t.done)
+      // Prioridade alta primeiro; depois por data (sem data por último); depois prioridade.
+      .sort((a, b) => {
+        const pr = { alta: 0, media: 1, baixa: 2 };
+        const ha = a.priority === 'alta' ? 0 : 1;
+        const hb = b.priority === 'alta' ? 0 : 1;
+        if (ha !== hb) return ha - hb;
+        const da = a.date || '9999-99-99';
+        const db = b.date || '9999-99-99';
+        if (da !== db) return da.localeCompare(db);
+        return (pr[a.priority] ?? 1) - (pr[b.priority] ?? 1);
+      });
+  }
+
+  function courseStatus(course) {
+    const days = E.diffDays(today(), E.parseISO(course.expires));
+    let tone = 'ok';
+    if (days < 0) tone = 'expired';
+    else if (days <= 30) tone = 'soon';
+    return { days, tone };
+  }
+
+  const TONE_TEXT = {
+    ok: 'text-light-folga dark:text-dark-folga',
+    soon: 'text-light-hotel dark:text-dark-hotel',
+    expired: 'text-light-error dark:text-dark-error',
+  };
+
+  function alerts() {
+    const list = [];
+    const t = today();
+    state.courses.forEach((c) => {
+      const { days, tone } = courseStatus(c);
+      if (tone === 'expired') list.push({ icon: 'error', tone: 'expired', text: `${c.name} vencido há ${plural(-days, 'dia', 'dias')}` });
+      else if (tone === 'soon') list.push({ icon: 'verified_user', tone: 'soon', text: `${c.name} vence em ${plural(days, 'dia', 'dias')} (${E.formatBR(E.parseISO(c.expires))})` });
+    });
+    state.tasks.filter((x) => !x.done).forEach((x) => {
+      if (x.date && E.parseISO(x.date) < t) list.push({ icon: 'assignment_late', tone: 'expired', text: `Tarefa atrasada: ${x.title}` });
+      else if (x.priority === 'alta') list.push({ icon: 'priority_high', tone: 'expired', text: `Prioridade alta: ${x.title}` });
+    });
+    const s = E.cycleSummary(t, mySched());
+    if (s.info.type === 'HOTEL') list.push({ icon: 'hotel', tone: 'soon', text: 'Hoje é dia de hotel — embarque amanhã' });
+    else if (s.daysToHotel > 0 && s.daysToHotel <= 2) list.push({ icon: 'hotel', tone: 'soon', text: `Hotel em ${plural(s.daysToHotel, 'dia', 'dias')} (${E.formatBR(s.hotelDate)})` });
+    return list;
+  }
+
+  function monthEntries(monthDate) {
+    const y = monthDate.getFullYear();
+    const m = monthDate.getMonth();
+    return state.finances
+      .filter((f) => { const d = E.parseISO(f.date); return d.getFullYear() === y && d.getMonth() === m; })
+      .sort((a, b) => b.date.localeCompare(a.date));
+  }
+
+  function totals(entries) {
+    const income = entries.filter((e) => e.amount > 0).reduce((s, e) => s + e.amount, 0);
+    const expense = entries.filter((e) => e.amount < 0).reduce((s, e) => s - e.amount, 0);
+    return { income, expense, balance: income - expense };
+  }
+
+  // ---------- Cabeçalho ----------
+
+  function renderHeader() {
+    const h = new Date().getHours();
+    $('#greeting').textContent = h < 12 ? 'Bom dia,' : h < 18 ? 'Boa tarde,' : 'Boa noite,';
+    const name = state.profile.name || 'Offshore';
+    $('#user-name').textContent = name;
+    const initials = name.split(/\s+/).filter(Boolean).slice(0, 2).map((w) => w[0].toUpperCase()).join('');
+    $('#avatar').textContent = initials || '?';
+
+    const n = alerts().length;
+    const badge = $('#notif-badge');
+    badge.textContent = n > 9 ? '9+' : String(n);
+    badge.classList.toggle('hidden', n === 0);
+    badge.classList.toggle('inline-flex', n > 0);
+    $('#btn-notifications').setAttribute('aria-label', n ? `Notificações: ${plural(n, 'alerta pendente', 'alertas pendentes')}` : 'Notificações: nenhum alerta');
+    $('#icon-theme').textContent = document.documentElement.classList.contains('dark') ? 'light_mode' : 'dark_mode';
+  }
+
+  function renderNotifications() {
+    const list = alerts();
+    $('#notif-panel').innerHTML = `
+      <div class="flex items-center justify-between">
+        <h2 class="font-body text-title-md ${C.strong}">Alertas</h2>
+        <span class="font-label text-label-sm ${C.muted}">${list.length}</span>
+      </div>
+      ${list.length ? `<ul class="grid grid-cols-1 gap-gutter-xs">${list.map((a) => `
+        <li class="flex items-start gap-gutter-sm p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container">
+          <span class="material-symbols-outlined text-[18px] ${TONE_TEXT[a.tone]}" aria-hidden="true">${a.icon}</span>
+          <span class="font-body text-body-md ${C.strong}">${esc(a.text)}</span>
+        </li>`).join('')}</ul>`
+        : `<p class="font-body text-body-md ${C.muted}">Tudo em dia. Nenhum alerta pendente.</p>`}
+    `;
+  }
+
+  // ---------- Componentes ----------
+
+  function dayCell(date, sched, { isToday = false, showWeekday = true } = {}) {
+    const st = E.getDayStatus(date, sched);
+    const hol = E.holidayOn(date);
+    const ring = isToday ? 'ring-2 ring-light-primary dark:ring-dark-primary' : '';
+    const title = `${E.formatBR(date)} — ${st.type === 'FOLGA' ? 'Folga' : st.type === 'HOTEL' ? 'Hotel' : 'Embarcado'}${hol ? ` • ${hol.name}` : ''}`;
+    return `
+      <div title="${esc(title)}" class="relative rounded p-gutter-xs flex flex-col items-center justify-center gap-gutter-xs min-h-[44px] ${STATUS[st.type].badge} ${ring}">
+        ${showWeekday ? `<span class="font-label text-label-sm opacity-80">${E.WEEKDAYS_SHORT[date.getDay()]}</span>` : ''}
+        <span class="font-mono text-mono-sm tabular-nums">${String(date.getDate()).padStart(2, '0')}</span>
+        ${hol ? '<span class="absolute top-1 right-1 w-1.5 h-1.5 rounded-full bg-light-error dark:bg-dark-error" aria-hidden="true"></span>' : ''}
+      </div>`;
+  }
+
+  function legend(withHoliday) {
+    const item = (cls, text) => `
+      <div class="flex items-center gap-gutter-xs">
+        <span class="w-2.5 h-2.5 rounded-full ${cls}"></span>
+        <span class="font-label text-label-sm ${C.muted}">${text}</span>
+      </div>`;
+    return `<div class="flex flex-wrap items-center gap-gutter-md pt-gutter-xs">
+      ${item(STATUS.EMBARCADO.solid, 'Embarcado')}${item(STATUS.FOLGA.solid, 'Folga')}${item(STATUS.HOTEL.solid, 'Hotel')}
+      ${withHoliday ? item('bg-light-error dark:bg-dark-error w-1.5 h-1.5', 'Feriado') : ''}
+    </div>`;
+  }
+
+  function sectionHeader(title, subtitle, right = '') {
+    return `<header class="flex items-center justify-between gap-gutter-sm">
+      <div class="min-w-0">
+        <h2 class="font-body text-title-md ${C.strong}">${title}</h2>
+        ${subtitle ? `<p class="font-body text-body-sm ${C.muted}">${subtitle}</p>` : ''}
+      </div>${right}
+    </header>`;
+  }
+
+  function emptyRow(text) {
+    return `<p class="font-body text-body-md ${C.muted} p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container">${text}</p>`;
+  }
+
+  const PRIORITY = {
+    alta: { label: 'Alta', cls: 'text-light-error dark:text-dark-error' },
+    media: { label: 'Média', cls: 'text-light-hotel dark:text-dark-hotel' },
+    baixa: { label: 'Baixa', cls: C.muted },
+  };
+
+  function taskRow(t, { deletable = false } = {}) {
+    const right = t.date
+      ? `<span class="font-mono text-mono-sm ${C.muted} shrink-0 tabular-nums">${E.formatShort(E.parseISO(t.date))}</span>`
+      : `<span class="font-label text-label-sm ${PRIORITY[t.priority]?.cls || C.muted} shrink-0">${PRIORITY[t.priority]?.label || ''}</span>`;
+    return `
+      <li class="${C.row}">
+        <label class="flex items-center gap-gutter-sm cursor-pointer min-w-0">
+          <input type="checkbox" data-action="toggle-task" data-id="${t.id}" ${t.done ? 'checked' : ''} class="rounded-sm border-light-outline dark:border-dark-outline text-light-primary focus:ring-light-primary">
+          <span class="font-body text-body-md ${C.strong} truncate ${t.done ? 'line-through opacity-60' : ''}">${esc(t.title)}</span>
+        </label>
+        <div class="flex items-center gap-gutter-xs shrink-0">
+          ${right}
+          ${deletable ? `<button type="button" data-action="delete" data-kind="tasks" data-id="${t.id}" aria-label="Excluir tarefa" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span></button>` : ''}
+        </div>
+      </li>`;
+  }
+
+  function holidayRow(h, sched) {
+    const st = E.getDayStatus(h.date, sched);
+    const where = st.type === 'FOLGA' ? 'em folga' : st.type === 'HOTEL' ? 'no hotel' : 'embarcado';
+    const badge = STATUS[st.type].badge;
+    return `
+      <li class="flex items-center justify-between gap-gutter-sm p-gutter-sm rounded ${badge}">
+        <div class="flex items-center gap-gutter-sm min-w-0">
+          <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">celebration</span>
+          <span class="font-body text-body-md truncate">${esc(h.name)} (${h.optional ? 'Ponto facultativo' : 'Feriado Nacional'} — ${where})</span>
+        </div>
+        <span class="font-mono text-mono-sm shrink-0 tabular-nums">${E.formatShort(h.date)}</span>
+      </li>`;
+  }
+
+  function regimeTabs() {
+    const p = state.profile;
+    const current = `${p.work}x${p.off}`;
+    const regimes = PRESET_REGIMES.includes(current) ? PRESET_REGIMES : [...PRESET_REGIMES, current];
+    return regimes.map((r) => {
+      const active = r === current;
+      const cls = active
+        ? 'bg-light-surface-container-lowest dark:bg-dark-surface-container-high text-light-on-surface dark:text-dark-on-surface'
+        : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface';
+      return `<button type="button" role="tab" data-action="set-regime" data-regime="${r}" aria-selected="${active}" class="px-gutter-md py-gutter-xs rounded transition-colors duration-state-change ${cls}">
+        <span class="font-label text-label-md tabular-nums">${r}</span>
+      </button>`;
+    }).join('');
+  }
+
+  // ---------- Tela: Início ----------
+
+  function viewInicio() {
+    const p = state.profile;
+    const sched = mySched();
+    const t = today();
+    const s = E.cycleSummary(t, sched);
+    const { info } = s;
+    const st = STATUS[info.type];
+
+    let dayLabel, caption, countdown, nextDate, progress, left, right;
+    if (info.type === 'EMBARCADO') {
+      dayLabel = `Dia ${String(info.dayInPhase).padStart(2, '0')} de ${p.work}`;
+      caption = 'Contagem regressiva para o desembarque';
+      countdown = plural(s.daysToDisembark, 'dia', 'dias');
+      nextDate = s.disembarkDate;
+      progress = info.dayInPhase / p.work;
+      left = `${plural(info.dayInPhase, 'dia cumprido', 'dias cumpridos')}`;
+      right = `${p.off} dias de folga após`;
+    } else if (info.type === 'FOLGA') {
+      dayLabel = `Dia ${String(info.dayInPhase).padStart(2, '0')} de ${p.off}`;
+      caption = 'Contagem regressiva para o próximo embarque';
+      countdown = plural(s.daysToEmbark, 'dia', 'dias');
+      nextDate = s.embarkDate;
+      progress = info.dayInPhase / p.off;
+      left = `${plural(info.dayInPhase, 'dia de folga', 'dias de folga')}`;
+      right = `${plural(s.daysToEmbark, 'dia restante', 'dias restantes')}`;
+    } else {
+      dayLabel = 'Pré-embarque';
+      caption = 'Embarque amanhã';
+      countdown = '1 dia';
+      nextDate = s.embarkDate;
+      progress = 1;
+      left = 'Hospedagem confirmada';
+      right = `${p.work} dias de ciclo`;
+    }
+
+    // Projeção de 14 dias
+    const cells = [];
+    for (let i = 0; i < 14; i++) cells.push(dayCell(E.addDays(t, i), sched, { isToday: i === 0 }));
+    const end = E.addDays(t, 13);
+    const projMonth = t.getMonth() === end.getMonth()
+      ? `${E.MONTHS[t.getMonth()]} ${t.getFullYear()}`
+      : `${E.MONTHS_SHORT[t.getMonth()]} – ${E.MONTHS_SHORT[end.getMonth()]} ${end.getFullYear()}`;
+
+    // Finanças do mês
+    const fin = totals(monthEntries(new Date(t.getFullYear(), t.getMonth(), 1)));
+
+    // Curso mais próximo do vencimento
+    const nextCourse = [...state.courses].sort((a, b) => a.expires.localeCompare(b.expires))
+      .find((c) => courseStatus(c).days >= -30) || null;
+    let courseHtml;
+    if (nextCourse) {
+      const cs = courseStatus(nextCourse);
+      const tone = TONE_TEXT[cs.tone];
+      courseHtml = `
+        <p class="font-body text-title-md ${C.strong} truncate">${esc(nextCourse.name)} • ${cs.days < 0 ? 'vencido' : plural(cs.days, 'dia', 'dias')}</p>
+        <p class="font-body text-body-sm ${tone}">${cs.days < 0 ? 'Venceu' : 'Vence'} em ${E.formatBR(E.parseISO(nextCourse.expires))}</p>`;
+    } else {
+      courseHtml = `<p class="font-body text-title-md ${C.strong}">Nenhum curso</p>
+        <a href="#mais" class="font-body text-body-sm ${C.primaryText}">Cadastrar validade</a>`;
+    }
+
+    // Tarefas + feriados
+    const pend = pendingTasks();
+    const hols = E.holidaysBetween(t, 45).slice(0, 2);
+    const taskItems = pend.slice(0, 3).map((x) => taskRow(x)).join('');
+    const holItems = hols.map((h) => holidayRow(h, sched)).join('');
+
+    const friends = state.friends.length;
+
+    return `
+      <section aria-label="Configuração rápida da escala" class="flex items-center justify-between gap-gutter-sm">
+        <div class="inline-flex p-gutter-xs rounded-md bg-light-surface-container dark:bg-dark-surface-container border ${C.divider} gap-gutter-xs" role="tablist" aria-label="Regime de escala">
+          ${regimeTabs()}
+        </div>
+        <span class="font-mono text-mono-sm ${C.muted} truncate">${esc([p.unit, p.base].filter(Boolean).join(' • '))}</span>
+      </section>
+
+      <article class="${C.card}">
+        <header class="flex items-center justify-between gap-gutter-sm">
+          <span role="status" class="inline-flex items-center gap-gutter-xs px-gutter-md py-gutter-xs rounded-full ${st.badge}">
+            <span class="material-symbols-outlined text-[14px]" aria-hidden="true">${st.icon}</span>
+            <span class="font-label text-label-md">${st.label}</span>
+          </span>
+          <span class="font-mono text-mono-sm ${C.muted} tabular-nums">${dayLabel}</span>
+        </header>
+
+        <div class="grid grid-cols-1 gap-gutter-xs">
+          <p class="font-body text-body-sm ${C.muted}">${caption}</p>
+          <div class="flex items-baseline justify-between gap-gutter-sm">
+            <h2 class="font-headline text-display-lg-mobile ${C.strong} tabular-nums">${countdown}</h2>
+            <span class="font-mono text-mono-md ${st.text} tabular-nums">${E.formatBR(nextDate)}</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-1 gap-gutter-xs">
+          <div class="w-full h-2 rounded-full bg-light-surface-container dark:bg-dark-surface-container overflow-hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${Math.round(progress * 100)}">
+            <div class="h-full rounded-full ${st.solid}" style="width: ${Math.round(progress * 100)}%;"></div>
+          </div>
+          <div class="flex items-center justify-between gap-gutter-sm">
+            <span class="font-body text-body-sm ${C.muted} tabular-nums">${left}</span>
+            <span class="font-body text-body-sm ${C.muted} tabular-nums">${right}</span>
+          </div>
+        </div>
+
+        <div class="grid grid-cols-3 gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
+          <div class="grid grid-cols-1 gap-gutter-xs">
+            <span class="font-label text-label-sm ${C.muted}">Desembarque</span>
+            <span class="font-mono text-mono-sm ${C.strong} tabular-nums">${E.formatBR(s.disembarkDate)}</span>
+          </div>
+          <div class="grid grid-cols-1 gap-gutter-xs">
+            <span class="font-label text-label-sm ${C.muted}">Hotel</span>
+            <span class="font-mono text-mono-sm ${STATUS.HOTEL.text} tabular-nums">${E.formatBR(s.hotelDate)}</span>
+          </div>
+          <div class="grid grid-cols-1 gap-gutter-xs">
+            <span class="font-label text-label-sm ${C.muted}">Próx. Embarque</span>
+            <span class="font-mono text-mono-sm ${C.strong} tabular-nums">${E.formatBR(s.embarkDate)}</span>
+          </div>
+        </div>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Projeção da escala', `Próximos 14 dias • ${projMonth}`,
+          `<a href="#escala" aria-label="Abrir calendário completo" class="${C.btnIcon}"><span class="material-symbols-outlined text-[20px]" aria-hidden="true">calendar_month</span></a>`)}
+        <div class="grid grid-cols-7 gap-gutter-xs">${cells.join('')}</div>
+        ${legend(false)}
+      </article>
+
+      <section class="grid grid-cols-2 gap-gutter-md items-stretch">
+        <a href="#financas" class="h-full rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ${C.divider} p-gutter-lg flex flex-col justify-between gap-gutter-md hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change">
+          <header class="flex items-center justify-between gap-gutter-xs">
+            <span class="font-label text-label-md ${C.muted}">Saldo ${E.MONTHS_SHORT[t.getMonth()]}</span>
+            <span class="material-symbols-outlined ${STATUS.FOLGA.text} text-[18px]" aria-hidden="true">account_balance_wallet</span>
+          </header>
+          <div class="grid grid-cols-1 gap-gutter-xs">
+            <p class="font-headline text-headline-md ${fin.balance < 0 ? 'text-light-error dark:text-dark-error' : C.strong} tabular-nums">${brl.format(fin.balance)}</p>
+            <p class="font-body text-body-sm ${C.muted} tabular-nums">+${brl.format(fin.income)} / -${brl.format(fin.expense)}</p>
+          </div>
+        </a>
+
+        <a href="#mais" class="h-full rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ${C.divider} p-gutter-lg flex flex-col justify-between gap-gutter-md min-w-0 hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change">
+          <header class="flex items-center justify-between gap-gutter-xs">
+            <span class="font-label text-label-md ${C.muted}">Cursos</span>
+            <span class="material-symbols-outlined ${STATUS.HOTEL.text} text-[18px]" aria-hidden="true">verified_user</span>
+          </header>
+          <div class="grid grid-cols-1 gap-gutter-xs min-w-0">${courseHtml}</div>
+        </a>
+      </section>
+
+      <article class="${C.card}">
+        ${sectionHeader('Próximas tarefas e feriados', '',
+          `<span id="pending-count" class="font-label text-label-sm ${C.primaryText} shrink-0">${plural(pend.length, 'pendente', 'pendentes')}</span>`)}
+        <ul class="grid grid-cols-1 gap-gutter-sm">
+          ${taskItems}${holItems}
+          ${!taskItems && !holItems ? emptyRow('Nenhuma tarefa pendente nem feriado próximo.') : ''}
+        </ul>
+        <a href="#mais" class="font-label text-label-md ${C.primaryText}">Gerenciar tarefas</a>
+      </article>
+
+      <section aria-label="Atalhos principais" class="grid grid-cols-2 gap-gutter-md">
+        <a href="#folgas" class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ${C.divider} p-gutter-md flex items-center justify-between gap-gutter-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change">
+          <div class="grid grid-cols-1 gap-gutter-xs">
+            <span class="font-label text-label-lg ${C.strong}">Comparar folgas</span>
+            <span class="font-body text-body-sm ${C.muted}">${friends ? plural(friends, 'amigo ativo', 'amigos ativos') : 'Adicionar amigos'}</span>
+          </div>
+          <span class="material-symbols-outlined ${C.primaryText} text-[20px]" aria-hidden="true">group</span>
+        </a>
+
+        <button type="button" data-action="export-ics" class="text-left rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ${C.divider} p-gutter-md flex items-center justify-between gap-gutter-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change">
+          <div class="grid grid-cols-1 gap-gutter-xs">
+            <span class="font-label text-label-lg ${C.strong}">Sincronizar</span>
+            <span class="font-body text-body-sm ${C.muted}">Google / ICS</span>
+          </div>
+          <span class="material-symbols-outlined ${C.primaryText} text-[20px]" aria-hidden="true">sync</span>
+        </button>
+      </section>
+    `;
+  }
+
+  // ---------- Tela: Escala ----------
+
+  function viewEscala() {
+    const sched = mySched();
+    const m = ui.escalaMonth;
+    const y = m.getFullYear();
+    const mo = m.getMonth();
+    const daysInMonth = new Date(y, mo + 1, 0).getDate();
+    const lead = new Date(y, mo, 1).getDay();
+    const t = today();
+
+    const cells = [];
+    for (let i = 0; i < lead; i++) cells.push('<div aria-hidden="true"></div>');
+    for (let d = 1; d <= daysInMonth; d++) {
+      const date = new Date(y, mo, d);
+      cells.push(dayCell(date, sched, { isToday: E.diffDays(date, t) === 0, showWeekday: false }));
+    }
+
+    const stats = E.monthStats(y, mo, sched);
+    const first = new Date(y, mo, 1);
+    const events = E.milestones(first, daysInMonth, sched);
+    const hols = E.holidaysBetween(first, daysInMonth);
+    const items = [
+      ...events.map((e) => ({ date: e.date, kind: e.type })),
+      ...hols.map((h) => ({ date: h.date, kind: 'FERIADO', name: h.name, optional: h.optional })),
+    ].sort((a, b) => a.date - b.date);
+
+    const EV = {
+      EMBARQUE: { icon: 'flight_takeoff', label: 'Embarque', cls: STATUS.EMBARCADO.badge },
+      DESEMBARQUE: { icon: 'flight_land', label: 'Desembarque (1º dia de folga)', cls: STATUS.FOLGA.badge },
+      HOTEL: { icon: 'hotel', label: 'Hotel (pré-embarque)', cls: STATUS.HOTEL.badge },
+    };
+
+    const eventRows = items.map((it) => {
+      if (it.kind === 'FERIADO') return holidayRow({ date: it.date, name: it.name, optional: it.optional }, sched);
+      const ev = EV[it.kind];
+      return `<li class="flex items-center justify-between gap-gutter-sm p-gutter-sm rounded ${ev.cls}">
+        <div class="flex items-center gap-gutter-sm min-w-0">
+          <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">${ev.icon}</span>
+          <span class="font-body text-body-md truncate">${ev.label}</span>
+        </div>
+        <span class="font-mono text-mono-sm shrink-0 tabular-nums">${E.formatShort(it.date)} ${E.WEEKDAYS_SHORT[it.date.getDay()]}</span>
+      </li>`;
+    }).join('');
+
+    const statBox = (type, label) => `
+      <div class="rounded p-gutter-sm grid grid-cols-1 gap-gutter-xs ${STATUS[type].badge}">
+        <span class="font-label text-label-sm">${label}</span>
+        <span class="font-headline text-headline-md tabular-nums">${stats[type]}</span>
+      </div>`;
+
+    return `
+      <article class="${C.card}">
+        <header class="flex items-center justify-between gap-gutter-sm">
+          <button type="button" data-action="month" data-target="escala" data-delta="-1" aria-label="Mês anterior" class="${C.btnIcon}"><span class="material-symbols-outlined" aria-hidden="true">chevron_left</span></button>
+          <div class="text-center">
+            <h2 class="font-headline text-headline-md ${C.strong}">${E.MONTHS[mo]} ${y}</h2>
+            <p class="font-body text-body-sm ${C.muted}">Regime ${state.profile.work}x${state.profile.off}</p>
+          </div>
+          <button type="button" data-action="month" data-target="escala" data-delta="1" aria-label="Próximo mês" class="${C.btnIcon}"><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+        </header>
+        <div class="grid grid-cols-7 gap-gutter-xs">
+          ${E.WEEKDAYS_SHORT.map((w) => `<span class="text-center font-label text-label-sm ${C.muted}">${w}</span>`).join('')}
+          ${cells.join('')}
+        </div>
+        ${legend(true)}
+        <button type="button" data-action="month-today" data-target="escala" class="${C.btnOutline}">
+          <span class="material-symbols-outlined text-[18px]" aria-hidden="true">today</span>Voltar para hoje
+        </button>
+      </article>
+
+      <section class="grid grid-cols-3 gap-gutter-sm">
+        ${statBox('EMBARCADO', 'Embarcado')}${statBox('FOLGA', 'Folga')}${statBox('HOTEL', 'Hotel')}
+      </section>
+
+      <article class="${C.card}">
+        ${sectionHeader('Eventos do mês', 'Embarques, desembarques, hotel e feriados')}
+        <ul class="grid grid-cols-1 gap-gutter-sm">${eventRows || emptyRow('Nenhum evento neste mês.')}</ul>
+      </article>
+    `;
+  }
+
+  // ---------- Tela: Folgas ----------
+
+  function viewFolgas() {
+    const me = mySched();
+    const t = today();
+    const DAYS = 28;
+    const HORIZON = 120;
+
+    const people = [{ name: 'Você', sched: me, id: null }, ...state.friends.map((f) => ({ name: f.name, sched: schedOf(f), id: f.id, f }))];
+
+    const timelineRow = (person) => {
+      const cells = [];
+      for (let i = 0; i < DAYS; i++) {
+        const st = E.getDayStatus(E.addDays(t, i), person.sched);
+        cells.push(`<span class="h-4 rounded-sm ${STATUS[st.type].solid} ${i === 0 ? 'ring-2 ring-offset-1 ring-light-primary dark:ring-dark-primary ring-offset-light-surface-container-lowest dark:ring-offset-dark-surface-container-low' : ''}"></span>`);
+      }
+      return `<div class="grid grid-cols-1 gap-gutter-xs">
+        <span class="font-label text-label-md ${C.strong} truncate">${esc(person.name)}</span>
+        <div class="grid gap-[2px]" style="grid-template-columns: repeat(${DAYS}, minmax(0, 1fr));">${cells.join('')}</div>
+      </div>`;
+    };
+
+    const rangeRow = (r) => `
+      <li class="flex items-center justify-between gap-gutter-sm p-gutter-sm rounded ${STATUS.FOLGA.badge}">
+        <span class="font-mono text-mono-sm tabular-nums">${E.formatShort(r.start)} – ${E.formatShort(r.end)}</span>
+        <span class="font-label text-label-md">${plural(r.days, 'dia', 'dias')}</span>
+      </li>`;
+
+    let allTogether = '';
+    if (state.friends.length > 1) {
+      const ranges = E.commonOffRanges(t, HORIZON, people.map((p) => p.sched)).slice(0, 4);
+      allTogether = `
+        <article class="${C.card}">
+          ${sectionHeader('Todos de folga juntos', `Próximos ${HORIZON} dias • você + ${plural(state.friends.length, 'amigo', 'amigos')}`,
+            `<span class="material-symbols-outlined ${STATUS.FOLGA.text} text-[20px]" aria-hidden="true">groups</span>`)}
+          <ul class="grid grid-cols-1 gap-gutter-sm">${ranges.map(rangeRow).join('') || emptyRow('Nenhuma folga em comum com todos no período.')}</ul>
+        </article>`;
+    }
+
+    const friendCards = people.slice(1).map((p) => {
+      const ranges = E.commonOffRanges(t, HORIZON, [me, p.sched]).slice(0, 3);
+      const st = E.getDayStatus(t, p.sched);
+      return `
+        <li class="rounded bg-light-surface-container-low dark:bg-dark-surface-container p-gutter-sm grid grid-cols-1 gap-gutter-sm">
+          <div class="flex items-center justify-between gap-gutter-sm">
+            <div class="min-w-0">
+              <p class="font-label text-label-lg ${C.strong} truncate">${esc(p.name)}</p>
+              <p class="font-body text-body-sm ${C.muted}">${p.f.work}x${p.f.off} • hoje: <span class="${STATUS[st.type].text}">${STATUS[st.type].label.toLowerCase()}</span></p>
+            </div>
+            <button type="button" data-action="delete" data-kind="friends" data-id="${p.id}" aria-label="Remover ${esc(p.name)}" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span></button>
+          </div>
+          <ul class="grid grid-cols-1 gap-gutter-xs">${ranges.map(rangeRow).join('') || `<li class="font-body text-body-sm ${C.muted}">Sem folgas em comum nos próximos ${HORIZON} dias.</li>`}</ul>
+        </li>`;
+    }).join('');
+
+    return `
+      <article class="${C.card}">
+        ${sectionHeader('Linha do tempo', `Próximos ${DAYS} dias • a partir de ${E.formatShort(t)}`,
+          `<span class="material-symbols-outlined ${C.muted} text-[20px]" aria-hidden="true">view_timeline</span>`)}
+        <div class="grid grid-cols-1 gap-gutter-md">${people.map(timelineRow).join('')}</div>
+        ${legend(false)}
+      </article>
+
+      ${allTogether}
+
+      <article class="${C.card}">
+        ${sectionHeader('Folgas em comum', 'Períodos em que você e cada amigo estão de folga')}
+        <ul class="grid grid-cols-1 gap-gutter-sm">${friendCards || emptyRow('Adicione amigos abaixo para comparar escalas.')}</ul>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Adicionar amigo', 'Informe o regime e a data de um embarque dele')}
+        <form data-form="friend" class="grid grid-cols-2 gap-gutter-sm">
+          <label class="${C.label} col-span-2">Nome<input name="name" required maxlength="60" class="${C.input}" placeholder="Ex.: João Souza"></label>
+          <label class="${C.label}">Dias embarcado<input name="work" type="number" min="1" max="120" value="14" required class="${C.input}"></label>
+          <label class="${C.label}">Dias de folga<input name="off" type="number" min="2" max="120" value="14" required class="${C.input}"></label>
+          <label class="${C.label} col-span-2">Data de um embarque<input name="firstEmbark" type="date" required class="${C.input}"></label>
+          <button type="submit" class="${C.btnPrimary} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">person_add</span>Adicionar</button>
+        </form>
+      </article>
+    `;
+  }
+
+  // ---------- Tela: Finanças ----------
+
+  function viewFinancas() {
+    const m = ui.financeMonth;
+    const entries = monthEntries(m);
+    const tot = totals(entries);
+    const stats = E.monthStats(m.getFullYear(), m.getMonth(), mySched());
+    const t = today();
+    const defaultDate = (t.getFullYear() === m.getFullYear() && t.getMonth() === m.getMonth()) ? t : m;
+    const max = Math.max(tot.income, tot.expense, 1);
+
+    const rows = entries.map((f) => `
+      <li class="${C.row}">
+        <div class="min-w-0">
+          <p class="font-body text-body-md ${C.strong} truncate">${esc(f.desc)}</p>
+          <p class="font-mono text-mono-sm ${C.muted} tabular-nums">${E.formatBR(E.parseISO(f.date))}</p>
+        </div>
+        <div class="flex items-center gap-gutter-xs shrink-0">
+          <span class="font-mono text-mono-md tabular-nums ${f.amount >= 0 ? STATUS.FOLGA.text : 'text-light-error dark:text-dark-error'}">${f.amount >= 0 ? '+' : '-'}${brlCents.format(Math.abs(f.amount))}</span>
+          <button type="button" data-action="delete" data-kind="finances" data-id="${f.id}" aria-label="Excluir lançamento" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span></button>
+        </div>
+      </li>`).join('');
+
+    const bar = (label, value, cls) => `
+      <div class="grid grid-cols-1 gap-gutter-xs">
+        <div class="flex items-center justify-between">
+          <span class="font-label text-label-md ${C.muted}">${label}</span>
+          <span class="font-mono text-mono-sm ${C.strong} tabular-nums">${brlCents.format(value)}</span>
+        </div>
+        <div class="h-2 rounded-full bg-light-surface-container dark:bg-dark-surface-container overflow-hidden">
+          <div class="h-full rounded-full ${cls}" style="width:${Math.round((value / max) * 100)}%"></div>
+        </div>
+      </div>`;
+
+    return `
+      <article class="${C.card}">
+        <header class="flex items-center justify-between gap-gutter-sm">
+          <button type="button" data-action="month" data-target="financas" data-delta="-1" aria-label="Mês anterior" class="${C.btnIcon}"><span class="material-symbols-outlined" aria-hidden="true">chevron_left</span></button>
+          <div class="text-center">
+            <p class="font-body text-body-sm ${C.muted}">Saldo de ${E.MONTHS[m.getMonth()].toLowerCase()} ${m.getFullYear()}</p>
+            <h2 class="font-headline text-display-lg-mobile tabular-nums ${tot.balance < 0 ? 'text-light-error dark:text-dark-error' : C.strong}">${brlCents.format(tot.balance)}</h2>
+          </div>
+          <button type="button" data-action="month" data-target="financas" data-delta="1" aria-label="Próximo mês" class="${C.btnIcon}"><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+        </header>
+        ${bar('Entradas', tot.income, STATUS.FOLGA.solid)}
+        ${bar('Saídas', tot.expense, 'bg-light-error dark:bg-dark-error')}
+        <p class="font-body text-body-sm ${C.muted} pt-gutter-sm border-t ${C.divider}">
+          Neste mês: ${plural(stats.EMBARCADO, 'dia embarcado', 'dias embarcados')}, ${plural(stats.FOLGA, 'dia de folga', 'dias de folga')} e ${plural(stats.HOTEL, 'dia de hotel', 'dias de hotel')}.
+        </p>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Novo lançamento', '')}
+        <form data-form="finance" class="grid grid-cols-2 gap-gutter-sm">
+          <div class="col-span-2 inline-flex p-gutter-xs rounded-md bg-light-surface-container dark:bg-dark-surface-container border ${C.divider} gap-gutter-xs" role="radiogroup" aria-label="Tipo">
+            <label class="flex-1 cursor-pointer"><input type="radio" name="kind" value="in" class="peer sr-only"><span class="block text-center px-gutter-md py-gutter-xs rounded font-label text-label-md ${C.muted} peer-checked:bg-light-surface-container-lowest dark:peer-checked:bg-dark-surface-container-high peer-checked:text-light-folga dark:peer-checked:text-dark-folga">Entrada</span></label>
+            <label class="flex-1 cursor-pointer"><input type="radio" name="kind" value="out" checked class="peer sr-only"><span class="block text-center px-gutter-md py-gutter-xs rounded font-label text-label-md ${C.muted} peer-checked:bg-light-surface-container-lowest dark:peer-checked:bg-dark-surface-container-high peer-checked:text-light-error dark:peer-checked:text-dark-error">Saída</span></label>
+          </div>
+          <label class="${C.label} col-span-2">Descrição<input name="desc" required maxlength="80" class="${C.input}" placeholder="Ex.: Passagem aérea"></label>
+          <label class="${C.label}">Valor (R$)<input name="amount" type="number" inputmode="decimal" min="0.01" step="0.01" required class="${C.input}" placeholder="0,00"></label>
+          <label class="${C.label}">Data<input name="date" type="date" required value="${E.toISO(defaultDate)}" class="${C.input}"></label>
+          <button type="submit" class="${C.btnPrimary} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>Adicionar</button>
+        </form>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Lançamentos', plural(entries.length, 'registro', 'registros'))}
+        <ul class="grid grid-cols-1 gap-gutter-sm">${rows || emptyRow('Nenhum lançamento neste mês.')}</ul>
+      </article>
+    `;
+  }
+
+  // ---------- Tela: Mais ----------
+
+  function viewMais() {
+    const p = state.profile;
+    const courses = [...state.courses].sort((a, b) => a.expires.localeCompare(b.expires)).map((c) => {
+      const cs = courseStatus(c);
+      const txt = cs.days < 0 ? `Vencido há ${plural(-cs.days, 'dia', 'dias')}` : `Vence em ${plural(cs.days, 'dia', 'dias')}`;
+      return `<li class="${C.row}">
+        <div class="min-w-0">
+          <p class="font-body text-body-md ${C.strong} truncate">${esc(c.name)}</p>
+          <p class="font-body text-body-sm ${TONE_TEXT[cs.tone]}">${txt} • ${E.formatBR(E.parseISO(c.expires))}</p>
+        </div>
+        <button type="button" data-action="delete" data-kind="courses" data-id="${c.id}" aria-label="Excluir curso" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete</span></button>
+      </li>`;
+    }).join('');
+
+    const tasks = [...pendingTasks(), ...state.tasks.filter((x) => x.done)].map((x) => taskRow(x, { deletable: true })).join('');
+
+    return `
+      <article class="${C.card}">
+        ${sectionHeader('Minha escala', 'O dia do desembarque já conta como 1º dia de folga; o último dia de folga é o dia de hotel.')}
+        <form data-form="profile" class="grid grid-cols-2 gap-gutter-sm">
+          <label class="${C.label} col-span-2">Nome<input name="name" required maxlength="60" value="${esc(p.name)}" class="${C.input}"></label>
+          <label class="${C.label}">Unidade<input name="unit" maxlength="30" value="${esc(p.unit)}" class="${C.input}" placeholder="Ex.: P-74"></label>
+          <label class="${C.label}">Base<input name="base" maxlength="30" value="${esc(p.base)}" class="${C.input}" placeholder="Ex.: Santos"></label>
+          <label class="${C.label}">Dias embarcado<input name="work" type="number" min="1" max="120" required value="${p.work}" class="${C.input}"></label>
+          <label class="${C.label}">Dias de folga<input name="off" type="number" min="2" max="120" required value="${p.off}" class="${C.input}"></label>
+          <label class="${C.label} col-span-2">Data de um embarque (referência)<input name="firstEmbark" type="date" required value="${esc(p.firstEmbark)}" class="${C.input}"></label>
+          <button type="submit" class="${C.btnPrimary} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>Salvar</button>
+        </form>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Cursos e certificações', 'Alertas a partir de 30 dias do vencimento')}
+        <ul class="grid grid-cols-1 gap-gutter-sm">${courses || emptyRow('Nenhum curso cadastrado.')}</ul>
+        <form data-form="course" class="grid grid-cols-2 gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
+          <label class="${C.label}">Curso<input name="name" required maxlength="40" class="${C.input}" placeholder="Ex.: HUET"></label>
+          <label class="${C.label}">Vencimento<input name="expires" type="date" required class="${C.input}"></label>
+          <button type="submit" class="${C.btnOutline} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>Adicionar curso</button>
+        </form>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Tarefas', plural(pendingTasks().length, 'pendente', 'pendentes'))}
+        <ul class="grid grid-cols-1 gap-gutter-sm">${tasks || emptyRow('Nenhuma tarefa.')}</ul>
+        <form data-form="task" class="grid grid-cols-2 gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
+          <label class="${C.label} col-span-2">Tarefa<input name="title" required maxlength="80" class="${C.input}" placeholder="Ex.: Renovar passaporte"></label>
+          <label class="${C.label}">Data (opcional)<input name="date" type="date" class="${C.input}"></label>
+          <label class="${C.label}">Prioridade
+            <select name="priority" class="${C.input}">
+              <option value="alta">Alta</option><option value="media" selected>Média</option><option value="baixa">Baixa</option>
+            </select>
+          </label>
+          <button type="submit" class="${C.btnOutline} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">add_task</span>Adicionar tarefa</button>
+        </form>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Dados e sincronização', 'Tudo fica salvo apenas neste dispositivo')}
+        <div class="grid grid-cols-1 gap-gutter-sm">
+          <button type="button" data-action="export-ics" class="${C.btnPrimary}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">event</span>Exportar escala (.ics — 12 meses)</button>
+          <button type="button" data-action="export-json" class="${C.btnOutline}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">download</span>Fazer backup (.json)</button>
+          <label class="${C.btnOutline} cursor-pointer"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">upload</span>Restaurar backup
+            <input type="file" accept="application/json,.json" data-action="import-json" class="sr-only">
+          </label>
+          <button type="button" data-action="load-demo" class="${C.btnOutline}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">auto_awesome</span>Carregar dados de exemplo</button>
+          <button type="button" data-action="reset" class="${C.btnOutline} text-light-error dark:text-dark-error"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">delete_forever</span>Apagar todos os dados</button>
+        </div>
+        <p class="font-body text-body-sm ${C.muted}">No Google Agenda: Configurações → Importar e exportar → selecione o arquivo .ics.</p>
+      </article>
+    `;
+  }
+
+  // ---------- Rotas ----------
+
+  const ROUTES = { inicio: viewInicio, escala: viewEscala, folgas: viewFolgas, financas: viewFinancas, mais: viewMais };
+  const ALIASES = { dashboard: 'inicio', comparador: 'folgas', '': 'inicio' };
+  const TITLES = { inicio: 'Início', escala: 'Escala', folgas: 'Folgas', financas: 'Finanças', mais: 'Mais' };
+
+  function currentRoute() {
+    const h = location.hash.replace(/^#/, '');
+    const r = ALIASES[h] ?? h;
+    return ROUTES[r] ? r : 'inicio';
+  }
+
+  function render({ keepScroll = false } = {}) {
+    const route = currentRoute();
+    const y = window.scrollY;
+    $('#view').innerHTML = ROUTES[route]();
+    document.title = `${TITLES[route]} — EscalaOff`;
+    document.querySelectorAll('.nav-link').forEach((a) => {
+      const active = a.dataset.route === route;
+      a.className = `nav-link flex flex-col items-center justify-center gap-gutter-xs ${active
+        ? 'text-light-primary dark:text-dark-primary'
+        : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'}`;
+      if (active) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current');
+      a.querySelector('.material-symbols-outlined').style.fontVariationSettings = active ? "'FILL' 1" : '';
+    });
+    renderHeader();
+    if (!$('#notif-panel').classList.contains('hidden')) renderNotifications();
+    window.scrollTo(0, keepScroll ? y : 0);
+  }
+
+  const rerender = () => render({ keepScroll: true });
+
+  // ---------- Downloads ----------
+
+  function download(filename, content, type) {
+    const blob = new Blob([content], { type });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = filename;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  }
+
+  function exportICS() {
+    const p = state.profile;
+    const ics = E.buildICS(mySched(), { from: today(), days: 365, label: p.unit });
+    download(`escala-offshore-${p.work}x${p.off}.ics`, ics, 'text/calendar;charset=utf-8');
+    toast('Arquivo .ics gerado');
+  }
+
+  // ---------- Validação de formulários ----------
+
+  function validRegime(work, off) {
+    return Number.isInteger(work) && Number.isInteger(off) && work >= 1 && off >= 2 && work <= 120 && off <= 120;
+  }
+
+  const FORMS = {
+    profile(fd) {
+      const work = parseInt(fd.get('work'), 10);
+      const off = parseInt(fd.get('off'), 10);
+      if (!validRegime(work, off)) return toast('Regime inválido (folga mínima de 2 dias)');
+      state.profile = {
+        name: String(fd.get('name')).trim() || 'Offshore',
+        unit: String(fd.get('unit')).trim(),
+        base: String(fd.get('base')).trim(),
+        firstEmbark: String(fd.get('firstEmbark')),
+        work,
+        off,
+      };
+      save(); rerender(); toast('Escala salva');
+    },
+    friend(fd) {
+      const work = parseInt(fd.get('work'), 10);
+      const off = parseInt(fd.get('off'), 10);
+      if (!validRegime(work, off)) return toast('Regime inválido (folga mínima de 2 dias)');
+      state.friends.push({ id: uid(), name: String(fd.get('name')).trim(), firstEmbark: String(fd.get('firstEmbark')), work, off });
+      save(); rerender(); toast('Amigo adicionado');
+    },
+    finance(fd) {
+      const value = Math.round(parseFloat(String(fd.get('amount')).replace(',', '.')) * 100) / 100;
+      if (!(value > 0)) return toast('Informe um valor válido');
+      const date = String(fd.get('date'));
+      state.finances.push({ id: uid(), date, desc: String(fd.get('desc')).trim(), amount: fd.get('kind') === 'in' ? value : -value });
+      const d = E.parseISO(date);
+      ui.financeMonth = new Date(d.getFullYear(), d.getMonth(), 1);
+      save(); rerender(); toast('Lançamento adicionado');
+    },
+    course(fd) {
+      state.courses.push({ id: uid(), name: String(fd.get('name')).trim(), expires: String(fd.get('expires')) });
+      save(); rerender(); toast('Curso adicionado');
+    },
+    task(fd) {
+      state.tasks.push({ id: uid(), title: String(fd.get('title')).trim(), date: String(fd.get('date') || ''), priority: String(fd.get('priority')), done: false });
+      save(); rerender(); toast('Tarefa adicionada');
+    },
+  };
+
+  // ---------- Eventos ----------
+
+  document.addEventListener('submit', (e) => {
+    const form = e.target.closest('form[data-form]');
+    if (!form) return;
+    e.preventDefault();
+    FORMS[form.dataset.form](new FormData(form));
+  });
+
+  document.addEventListener('change', (e) => {
+    const el = e.target;
+    if (el.dataset.action === 'toggle-task') {
+      const task = state.tasks.find((x) => x.id === el.dataset.id);
+      if (!task) return;
+      task.done = el.checked;
+      save();
+      el.nextElementSibling.classList.toggle('line-through', el.checked);
+      el.nextElementSibling.classList.toggle('opacity-60', el.checked);
+      const count = $('#pending-count');
+      if (count) count.textContent = plural(pendingTasks().length, 'pendente', 'pendentes');
+      renderHeader();
+    } else if (el.dataset.action === 'import-json') {
+      const file = el.files && el.files[0];
+      if (!file) return;
+      file.text().then((txt) => {
+        const data = JSON.parse(txt);
+        if (!data || typeof data !== 'object' || !data.profile) throw new Error('formato');
+        state = normalize(data);
+        save(); rerender(); toast('Backup restaurado');
+      }).catch(() => toast('Arquivo de backup inválido'));
+      el.value = '';
+    }
+  });
+
+  document.addEventListener('click', (e) => {
+    const panel = $('#notif-panel');
+    const el = e.target.closest('[data-action]');
+
+    if (!panel.classList.contains('hidden') && !e.target.closest('#notif-panel') && !e.target.closest('#btn-notifications')) {
+      panel.classList.add('hidden');
+      $('#btn-notifications').setAttribute('aria-expanded', 'false');
+    }
+    if (!el || el.tagName === 'INPUT') return;
+
+    switch (el.dataset.action) {
+      case 'toggle-theme': {
+        const isDark = document.documentElement.classList.toggle('dark');
+        try { localStorage.setItem(THEME_KEY, isDark ? 'dark' : 'light'); } catch (err) {}
+        renderHeader();
+        break;
+      }
+      case 'toggle-notifications': {
+        const open = panel.classList.toggle('hidden') === false;
+        el.setAttribute('aria-expanded', String(open));
+        if (open) renderNotifications();
+        break;
+      }
+      case 'set-regime': {
+        const [work, off] = el.dataset.regime.split('x').map(Number);
+        state.profile.work = work;
+        state.profile.off = off;
+        save(); rerender();
+        break;
+      }
+      case 'month': {
+        const key = el.dataset.target === 'escala' ? 'escalaMonth' : 'financeMonth';
+        const d = ui[key];
+        ui[key] = new Date(d.getFullYear(), d.getMonth() + Number(el.dataset.delta), 1);
+        rerender();
+        break;
+      }
+      case 'month-today':
+        ui.escalaMonth = new Date(today().getFullYear(), today().getMonth(), 1);
+        rerender();
+        break;
+      case 'delete': {
+        const list = state[el.dataset.kind];
+        const idx = list.findIndex((x) => x.id === el.dataset.id);
+        if (idx >= 0) list.splice(idx, 1);
+        save(); rerender(); toast('Removido');
+        break;
+      }
+      case 'export-ics':
+        exportICS();
+        break;
+      case 'export-json':
+        download(`escalaoff-backup-${E.toISO(today())}.json`, JSON.stringify(state, null, 2), 'application/json');
+        toast('Backup gerado');
+        break;
+      case 'load-demo':
+        if (confirm('Substituir seus dados pelos dados de exemplo?')) { state = demoState(); save(); rerender(); toast('Dados de exemplo carregados'); }
+        break;
+      case 'reset':
+        if (confirm('Apagar todos os dados deste dispositivo? Esta ação não pode ser desfeita.')) { state = emptyState(); save(); location.hash = '#mais'; rerender(); toast('Dados apagados'); }
+        break;
+      default:
+        break;
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && !$('#notif-panel').classList.contains('hidden')) {
+      $('#notif-panel').classList.add('hidden');
+      $('#btn-notifications').setAttribute('aria-expanded', 'false');
+      $('#btn-notifications').focus();
+    }
+  });
+
+  window.addEventListener('hashchange', () => render());
+
+  // Atualiza à meia-noite / ao voltar para a aba (a data de "hoje" muda).
+  let lastDay = E.toISO(today());
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible' && E.toISO(today()) !== lastDay) { lastDay = E.toISO(today()); rerender(); }
+  });
+
+  save();
+  render();
+})();

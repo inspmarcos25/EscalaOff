@@ -1,0 +1,49 @@
+# EscalaOff — Escala Offshore
+
+App web (mobile-first, PT-BR) para quem trabalha embarcado: mostra o status do ciclo, conta os dias até o desembarque/embarque e projeta a escala.
+
+## Funcionalidades
+
+- **Início**: status atual (Embarcado / De folga / Hotel), contagem regressiva, progresso do ciclo, datas de desembarque, hotel e próximo embarque, projeção de 14 dias, saldo do mês, curso mais próximo do vencimento, tarefas e feriados.
+- **Escala**: calendário mensal colorido por status, feriados nacionais (inclusive os móveis, como Carnaval e Corpus Christi), resumo do mês e eventos.
+- **Folgas**: linha do tempo de 28 dias comparando sua escala com a de amigos e períodos de folga em comum.
+- **Finanças**: entradas e saídas por mês, com saldo.
+- **Mais**: configuração da escala (regime livre, ex.: 14x14, 21x21, 28x28, 14x21), cursos e certificações com alerta de vencimento, tarefas, exportação `.ics` (Google Agenda, Outlook, Apple), backup e restauração em JSON.
+- Tema claro e escuro, notificações (cursos vencendo, tarefas atrasadas ou de prioridade alta, hotel próximo).
+
+Os dados ficam só no navegador (`localStorage`).
+
+## Regras da escala
+
+O ciclo tem `dias embarcado + dias de folga`. A partir de uma data de embarque de referência:
+
+| Posição no ciclo | Status |
+| --- | --- |
+| `0 … embarcado-1` | Embarcado (posição 0 = dia do embarque) |
+| `embarcado` | Folga: o dia do desembarque já conta como 1º dia de folga |
+| `embarcado … ciclo-2` | Folga |
+| `ciclo-1` | Hotel (véspera do próximo embarque) |
+
+## Como rodar
+
+É um site estático: abra `index.html` no navegador ou sirva a pasta:
+
+```bash
+npm start   # http://localhost:8080
+```
+
+## Desenvolvimento
+
+```bash
+npm install
+npm run build:css   # recompila css/app.css (Tailwind) após mudar classes
+npm test            # testes do motor de cálculo
+```
+
+Estrutura:
+
+- `index.html`: casca do app (cabeçalho, navegação)
+- `js/engine.js`: motor de cálculo (status do dia, marcos, feriados, folgas em comum, ICS)
+- `js/app.js`: estado, telas e interações
+- `tailwind.config.js`: tokens de design (cores claro/escuro, tipografia, espaçamentos)
+- `css/app.css`: CSS gerado (versionado para o app funcionar sem build)

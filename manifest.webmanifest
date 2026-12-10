@@ -1,0 +1,10 @@
+{
+  "name": "EscalaOff — Escala Offshore",
+  "short_name": "EscalaOff",
+  "lang": "pt-BR",
+  "start_url": "./#inicio",
+  "display": "standalone",
+  "background_color": "#F8F9FC",
+  "theme_color": "#0037B0",
+  "icons": [{ "src": "icon.svg", "sizes": "any", "type": "image/svg+xml" }]
+}
