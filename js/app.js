@@ -2209,7 +2209,10 @@
   // Script para o app Scriptable (iPhone): widget real na tela inicial
   function scriptableScript() {
     const p = state.profile;
-    const cfg = { firstEmbark: p.firstEmbark, work: Number(p.work), off: Number(p.off), unit: p.unit || '', dark: !!(state.widget && state.widget.dark) };
+    const adjust = state.adjustments
+      .filter((a) => ADJ_TYPES[a.type] && ADJ_TYPES[a.type].engine && a.start && (a.end || a.start) >= E.toISO(E.addDays(today(), -400)))
+      .map((a) => ({ type: ADJ_TYPES[a.type].engine, start: a.start, end: a.end && a.end >= a.start ? a.end : a.start }));
+    const cfg = { firstEmbark: p.firstEmbark, work: Number(p.work), off: Number(p.off), unit: p.unit || '', dark: !!(state.widget && state.widget.dark), adjust };
     return `// EscalaOff — widget de contagem para o app Scriptable (iPhone)
 // Gerado em ${E.formatBR(today())}. Se a sua escala mudar, gere o script de novo no EscalaOff.
 const CONFIG = ${JSON.stringify(cfg)};
@@ -2222,19 +2225,55 @@ const diff = (a, b) => Math.round((Date.UTC(b.getFullYear(), b.getMonth(), b.get
 const add = (d, n) => { const x = day0(d); x.setDate(x.getDate() + n); return x; };
 const fmt = (d) => pad(d.getDate()) + "/" + pad(d.getMonth() + 1);
 
+// Mesma regra do app: ciclo normal + ajustes (dobra, férias, folga extra)
+const ADJ = (CONFIG.adjust || []).map((a) => ({ type: a.type, s: parse(a.start), e: parse(a.end) }));
+function base(d) {
+  const W = CONFIG.work, L = CONFIG.work + CONFIG.off;
+  const pos = ((diff(parse(CONFIG.firstEmbark), d) % L) + L) % L;
+  return pos < W ? "EMBARCADO" : pos === L - 1 ? "HOTEL" : "FOLGA";
+}
+function over(d) {
+  let hit = null;
+  for (const a of ADJ) if (d >= a.s && d <= a.e) hit = a;
+  if (!hit) return { t: base(d) };
+  if (hit.type === "DOBRA") return { t: "EMBARCADO", dobra: true };
+  return { t: hit.type === "FERIAS" ? "FERIAS" : "FOLGA" };
+}
+function raw(d) {
+  const o = over(d);
+  if (o.t === "HOTEL" && ADJ.length && over(add(d, 1)).t !== "EMBARCADO") return { t: "FOLGA" };
+  return o;
+}
+const isEmb = (d) => raw(d).t === "EMBARCADO";
+function find(today, from, fn) { for (let i = from; i < 1200; i++) if (fn(add(today, i), i)) return i; return 1200; }
+
 function summary(today) {
-  const W = CONFIG.work, O = CONFIG.off, L = W + O;
-  const pos = ((diff(parse(CONFIG.firstEmbark), today) % L) + L) % L;
-  if (pos < W) return { type: "EMBARCADO", label: "EMBARCADO", day: "Dia " + pad(pos + 1) + "/" + W, days: W - pos, caption: "para desembarcar", next: "Desembarque", date: add(today, W - pos), progress: (pos + 1) / W };
-  if (pos === L - 1) return { type: "HOTEL", label: "HOTEL", day: "Pré-embarque", days: 1, caption: "para embarcar", next: "Embarque", date: add(today, 1), progress: 1 };
-  const toHotel = L - 1 - pos;
-  return { type: "FOLGA", label: "DE FOLGA", day: "Dia " + pad(pos - W + 1) + "/" + O, days: L - pos, caption: "para embarcar", next: toHotel > 0 ? "Hotel" : "Embarque", date: add(today, toHotel > 0 ? toHotel : L - pos), progress: (pos - W + 1) / O };
+  const st = raw(today);
+  if (st.t === "HOTEL") {
+    const n = find(today, 1, (d) => isEmb(d));
+    return { type: "HOTEL", label: "HOTEL", day: "Pré-embarque", days: n, caption: "para embarcar", next: "Embarque", date: add(today, n), progress: 1 };
+  }
+  const emb = st.t === "EMBARCADO";
+  const same = (d) => (emb ? isEmb(d) : !isEmb(d));
+  let back = 0; while (back < 400 && same(add(today, -(back + 1)))) back++;
+  let fwd = 0; while (fwd < 400 && same(add(today, fwd + 1))) fwd++;
+  const total = back + fwd + 1, dayIn = back + 1;
+  const day = "Dia " + pad(dayIn) + "/" + total;
+  if (emb) {
+    const n = find(today, 1, (d) => !isEmb(d));
+    return { type: "EMBARCADO", label: st.dobra ? "EMBARCADO • DOBRA" : "EMBARCADO", day, days: n, caption: "para desembarcar", next: "Desembarque", date: add(today, n), progress: dayIn / total };
+  }
+  const toEmb = find(today, 1, (d) => isEmb(d));
+  const toHotel = find(today, 0, (d) => raw(d).t === "HOTEL");
+  const hotelFirst = toHotel > 0 && toHotel < toEmb;
+  const ferias = st.t === "FERIAS";
+  return { type: ferias ? "FERIAS" : "FOLGA", label: ferias ? "FÉRIAS" : "DE FOLGA", day, days: toEmb, caption: "para embarcar", next: hotelFirst ? "Hotel" : "Embarque", date: add(today, hotelFirst ? toHotel : toEmb), progress: dayIn / total };
 }
 
 const s = summary(day0(new Date()));
 const C = CONFIG.dark
-  ? { bg: "#0A0C10", fg: "#E2E1ED", muted: "#C4C5D7", track: "#252836", EMBARCADO: "#60A5FA", FOLGA: "#4ADE80", HOTEL: "#FB923C" }
-  : { bg: "#FFFFFF", fg: "#1A1B23", muted: "#434655", track: "#E8ECF5", EMBARCADO: "#1D4ED8", FOLGA: "#15803D", HOTEL: "#C2410C" };
+  ? { bg: "#0A0C10", fg: "#E2E1ED", muted: "#C4C5D7", track: "#252836", EMBARCADO: "#60A5FA", FOLGA: "#4ADE80", HOTEL: "#FB923C", FERIAS: "#F472B6" }
+  : { bg: "#FFFFFF", fg: "#1A1B23", muted: "#434655", track: "#E8ECF5", EMBARCADO: "#1D4ED8", FOLGA: "#15803D", HOTEL: "#C2410C", FERIAS: "#BE185D" };
 const accent = new Color(C[s.type]);
 const family = config.widgetFamily || "medium";
 
@@ -2246,7 +2285,7 @@ w.refreshAfterDate = add(new Date(), 1);
 
 const top = w.addStack();
 top.centerAlignContent();
-const chip = top.addText(s.label + " • " + CONFIG.work + "x" + CONFIG.off);
+const chip = top.addText(s.label + (s.label.includes("•") ? "" : " • " + CONFIG.work + "x" + CONFIG.off));
 chip.font = Font.boldSystemFont(10);
 chip.textColor = accent;
 top.addSpacer();
