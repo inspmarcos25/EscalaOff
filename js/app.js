@@ -1513,68 +1513,161 @@
         </li>`;
     }).join('');
 
-    // Calendário compartilhado
-    const cell = (date, compact) => {
-      const cov = enough ? coverageOf(date, sel) : 'none';
-      const free = freeOn(date, sel).map((p) => p.name);
-      const iso = E.toISO(date);
-      const title = `${E.formatBR(date)} — ${free.length ? 'livres: ' + free.join(', ') : 'ninguém livre'}`;
-      const isToday = iso === E.toISO(t);
-      const selected = ui.compareDay === iso;
-      const ring = selected ? 'ring-2 ring-offset-2 ring-light-on-surface dark:ring-dark-on-surface ring-offset-light-surface-container-lowest dark:ring-offset-dark-surface-container-low'
-        : isToday ? 'ring-2 ring-light-primary dark:ring-dark-primary' : '';
-      return `<button type="button" data-action="compare-day" data-date="${iso}" title="${esc(title)}" aria-label="${esc(title)}" class="rounded flex flex-col items-center justify-center ${compact ? 'min-h-[32px] p-[2px]' : 'min-h-[44px] p-gutter-xs gap-gutter-xs'} ${COVERAGE[cov].cls} ${ring}">
-        ${compact ? '' : `<span class="font-label text-label-sm opacity-80">${E.WEEKDAYS_SHORT[date.getDay()]}</span>`}
-        <span class="font-mono ${compact ? 'text-[11px]' : 'text-mono-sm'} tabular-nums">${String(date.getDate()).padStart(2, '0')}</span>
-      </button>`;
-    };
-
-    let calendar = '';
-    if (period.days <= 28) {
-      const cells = [];
-      for (let i = 0; i < period.days; i++) cells.push(cell(E.addDays(t, i), false));
-      calendar = `<div class="grid grid-cols-7 gap-gutter-xs">${cells.join('')}</div>`;
-    } else {
-      // Agrupado por mês, alinhado aos dias da semana
-      const end = E.addDays(t, period.days - 1);
-      const blocks = [];
-      let cur = new Date(t.getFullYear(), t.getMonth(), 1);
-      while (cur <= end) {
-        const y = cur.getFullYear();
-        const mo = cur.getMonth();
-        const last = new Date(y, mo + 1, 0).getDate();
-        const startDay = (y === t.getFullYear() && mo === t.getMonth()) ? t.getDate() : 1;
-        const endDay = (y === end.getFullYear() && mo === end.getMonth()) ? end.getDate() : last;
-        const cells = [];
-        for (let i = 0; i < new Date(y, mo, startDay).getDay(); i++) cells.push('<span aria-hidden="true"></span>');
-        for (let d = startDay; d <= endDay; d++) cells.push(cell(new Date(y, mo, d), true));
-        blocks.push(`<div class="grid grid-cols-1 gap-gutter-xs">
-          <p class="font-label text-label-md ${C.strong}">${E.MONTHS[mo]} ${y}</p>
-          <div class="grid grid-cols-7 gap-[3px]">${cells.join('')}</div>
-        </div>`);
-        cur = new Date(y, mo + 1, 1);
+    // ---- Linha do tempo: uma linha por pessoa, uma coluna por dia ----
+    const days = [];
+    for (let i = 0; i < period.days; i++) days.push(E.addDays(t, i));
+    const statusOf = (p, d) => E.getDayStatus(d, p.sched);
+    const freeCount = days.map((d) => freeOn(d, sel).length);
+    const todayISO = E.toISO(t);
+    const selISO = ui.compareDay;
+    const WD3 = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
+    const ddmm = (d) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+    const addD = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
+    // Código de cada célula no estilo da planilha da escala
+    const codeOf = (p, d) => {
+      const st = statusOf(p, d);
+      if (st.type === 'EMBARCADO') {
+        if (st.dobra) return 'DOB';
+        if (statusOf(p, addD(d, -1)).type !== 'EMBARCADO') return 'EMB';
+        if (statusOf(p, addD(d, 1)).type !== 'EMBARCADO') return 'DSB';
+        return 'E';
       }
-      calendar = `<div class="grid grid-cols-7 gap-[3px]">${E.WEEKDAYS_SHORT.map((w) => `<span class="text-center font-label text-label-sm ${C.muted}">${w}</span>`).join('')}</div>
-        <div class="grid grid-cols-1 gap-gutter-md ${period.days > 100 ? 'max-h-[520px] overflow-y-auto pr-gutter-xs' : ''}">${blocks.join('')}</div>`;
+      if (st.type === 'HOTEL') return 'HTL';
+      if (st.type === 'FERIAS') return 'FER';
+      return '';
+    };
+    const CODE_CLS = {
+      EMB: 'bg-[#2fc84a] text-[#0b2e12] font-bold',
+      DSB: 'bg-[#2fc84a] text-[#0b2e12] font-bold',
+      E: 'bg-[#71879a] text-white',
+      DOB: 'bg-[#4b5f70] text-white font-bold',
+      HTL: 'bg-[#f2a65a] text-[#3d2207]',
+      FER: 'bg-[#a8d8e8] text-[#0f3a4a]',
+      '': '',
+    };
+    const selCls = (iso) => iso === selISO ? 'outline outline-2 outline-offset-[-2px] outline-[#1f5fbf]' : '';
+    const th = 'bg-[#1f5fbf] text-white font-label text-[11px] leading-tight border-r border-white/30';
+    const td = 'border-r border-b border-light-outline-variant/60 dark:border-dark-outline-variant/60';
+    const nameCell = 'sticky left-0 z-10 bg-light-surface-container-lowest dark:bg-dark-surface-container-low border-r-2 border-b border-light-outline-variant dark:border-dark-outline-variant';
+
+    let timeline = '';
+    if (enough) {
+      const head = days.map((d) => {
+        const iso = E.toISO(d);
+        const isT = iso === todayISO;
+        const hol = E.holidayOn(d);
+        return `<th scope="col" class="${th} p-0 ${isT ? '!bg-[#0d3f8a]' : ''}">
+          <button type="button" data-action="compare-day" data-date="${iso}" aria-label="${E.formatBR(d)}: ver quem está livre" class="w-full px-[2px] py-1 flex flex-col items-center ${selCls(iso)}">
+            <span class="font-bold ${hol ? 'text-[#ffd2d2]' : ''}">${WD3[d.getDay()]}</span>
+            <span class="font-mono tabular-nums ${isT ? 'underline' : ''}">${ddmm(d)}</span>
+          </button></th>`;
+      }).join('');
+      const body = sel.map((p) => `<tr>
+          <th scope="row" class="${nameCell} px-2 text-left font-body text-[12px] ${C.strong} uppercase whitespace-nowrap max-w-[132px] truncate" title="${esc(p.name)}">
+            <span class="inline-block w-2 h-2 rounded-full mr-1 align-middle ${p.dot}" aria-hidden="true"></span>${esc(p.id === 'me' ? 'Você' : p.name)}</th>
+          ${days.map((d) => {
+            const iso = E.toISO(d);
+            const code = codeOf(p, d);
+            const st = statusOf(p, d);
+            return `<td data-action="compare-day" data-date="${iso}" title="${esc(p.name)} • ${E.formatBR(d)}: ${STATUS_NAME[st.type]}${st.dobra ? ' (dobra)' : ''}" class="${td} ${CODE_CLS[code]} h-7 min-w-[46px] text-center font-label text-[11px] cursor-pointer ${selCls(iso)}">${code}</td>`;
+          }).join('')}
+        </tr>`).join('');
+      const together = `<tr>
+          <th scope="row" class="${nameCell} px-2 text-left font-label text-[12px] ${STATUS.FOLGA.text} whitespace-nowrap">TODOS DE FOLGA</th>
+          ${days.map((d, i) => {
+            const iso = E.toISO(d);
+            const n = freeCount[i];
+            const all = n === sel.length;
+            return `<td data-action="compare-day" data-date="${iso}" title="${E.formatBR(d)}: ${n} de ${sel.length} livres" class="${td} h-8 text-center cursor-pointer ${all ? STATUS.FOLGA.badge + ' font-bold' : C.muted} ${selCls(iso)}">
+              ${all ? '<span class="material-symbols-outlined text-[16px] align-middle" aria-hidden="true">check</span>' : `<span class="font-mono text-[10px] tabular-nums">${n}/${sel.length}</span>`}</td>`;
+          }).join('')}
+        </tr>`;
+      timeline = `
+        <div class="overflow-x-auto -mx-gutter-lg rounded border-y border-light-outline-variant dark:border-dark-outline-variant" id="timeline-scroll">
+          <table class="border-separate border-spacing-0 w-max">
+            <thead><tr><th scope="col" class="${th} sticky left-0 z-20 px-2 text-left text-[12px] font-bold">NOME</th>${head}</tr></thead>
+            <tbody>${body}${together}</tbody>
+          </table>
+        </div>
+        <div class="flex flex-wrap items-center gap-x-gutter-md gap-y-gutter-xs">
+          ${[['EMB', 'Embarque'], ['E', 'Embarcado'], ['DSB', 'Desembarque'], ['FER', 'Férias'], ['HTL', 'Hotel'], ['DOB', 'Dobra']].map(([k, l]) => `<span class="flex items-center gap-gutter-xs"><span class="px-1 rounded-sm font-label text-[10px] ${CODE_CLS[k]}">${k}</span><span class="font-label text-label-sm ${C.muted}">${l}</span></span>`).join('')}
+          <span class="flex items-center gap-gutter-xs"><span class="w-4 h-3 rounded-sm border ${C.divider}"></span><span class="font-label text-label-sm ${C.muted}">Em branco = folga</span></span>
+        </div>
+        <p class="font-body text-body-sm ${C.muted} flex items-center gap-gutter-xs"><span class="material-symbols-outlined text-[16px]" aria-hidden="true">swipe</span>Arraste a tabela para o lado para ver mais dias. Toque em um dia para ver quem está livre.</p>`;
     }
 
+    // ---- Detalhe do dia tocado ----
     let dayInfo = '';
     if (ui.compareDay && enough) {
       const d = E.parseISO(ui.compareDay);
       const free = freeOn(d, sel);
-      const busy = sel.filter((p) => !free.includes(p));
-      const name = (p) => `${esc(p.name)} <span class="${C.muted}">(${STATUS_NAME[E.getDayStatus(d, p.sched).type].toLowerCase()})</span>`;
-      dayInfo = `<div class="rounded p-gutter-sm bg-light-surface-container-low dark:bg-dark-surface-container grid grid-cols-1 gap-gutter-xs">
-        <p class="font-label text-label-md ${C.strong}">${WEEKDAYS_LONG[d.getDay()]}, ${E.formatBR(d)}</p>
-        <p class="font-body text-body-sm ${STATUS.FOLGA.text}">Livres: ${free.length ? free.map((p) => esc(p.name)).join(', ') : 'ninguém'}</p>
-        ${busy.length ? `<p class="font-body text-body-sm ${C.strong}">Ocupados: ${busy.map(name).join(', ')}</p>` : ''}
+      dayInfo = `<div id="compare-day-info" class="rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container grid grid-cols-1 gap-gutter-sm">
+        <div class="flex items-center justify-between gap-gutter-sm">
+          <p class="font-label text-label-lg ${C.strong}">${WEEKDAYS_LONG[d.getDay()]}, ${E.formatBR(d)}</p>
+          <button type="button" data-action="compare-day" data-date="" aria-label="Fechar" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span></button>
+        </div>
+        <p class="font-body text-body-md ${free.length === sel.length ? STATUS.FOLGA.text : C.strong}">${free.length === sel.length ? 'Todos estão livres neste dia' : `${free.length} de ${sel.length} livres`}</p>
+        <ul class="grid grid-cols-1 gap-gutter-xs">${sel.map((p) => {
+          const st = statusOf(p, d);
+          return `<li class="flex items-center justify-between gap-gutter-sm">
+            <span class="flex items-center gap-gutter-xs min-w-0"><span class="w-2 h-2 rounded-full ${p.dot}"></span><span class="font-body text-body-md ${C.strong} truncate">${esc(p.name)}</span></span>
+            <span class="shrink-0 px-gutter-sm py-[2px] rounded-full font-label text-label-sm ${STATUS[st.type].badge}">${STATUS_NAME[st.type]}${st.dobra ? ' (dobra)' : ''}</span>
+          </li>`;
+        }).join('')}</ul>
       </div>`;
     }
 
-    // Melhores períodos para viajar
-    const ranges = enough ? E.commonOffRanges(t, period.days, sel.map((p) => p.sched)).filter((r) => r.days >= minDays) : [];
+    // ---- Resposta direta: quando todos estão livres juntos ----
+    const allRanges = enough ? E.commonOffRanges(t, period.days, sel.map((p) => p.sched)) : [];
+    const ranges = allRanges.filter((r) => r.days >= minDays);
     ranges.sort((a, b) => b.days - a.days || a.start - b.start);
     const best = ranges.slice(0, 5).sort((a, b) => a.start - b.start);
+    const firstTogether = allRanges[0] || null;
+
+    // Sem nenhum dia com todos livres: melhor período com uma pessoa a menos
+    let nearly = null;
+    if (enough && !firstTogether && sel.length >= 3) {
+      let cur = null;
+      const runs = [];
+      days.forEach((d, i) => {
+        if (freeCount[i] >= sel.length - 1) { if (!cur) cur = { start: d, end: d, days: 0, from: i }; cur.end = d; cur.days++; }
+        else if (cur) { runs.push(cur); cur = null; }
+      });
+      if (cur) runs.push(cur);
+      runs.sort((a, b) => b.days - a.days || a.start - b.start);
+      if (runs[0]) {
+        const r = runs[0];
+        const missing = sel.filter((p) => days.slice(r.from, r.from + r.days).some((d) => !['FOLGA', 'FERIAS'].includes(statusOf(p, d).type)));
+        nearly = Object.assign(r, { missing });
+      }
+    }
+
+    let answer;
+    if (!enough) {
+      answer = `<p class="font-body text-body-md ${C.muted}">Marque pelo menos 2 pessoas acima para comparar.</p>`;
+    } else if (firstTogether) {
+      const r = firstTogether;
+      const startsToday = E.toISO(r.start) === todayISO;
+      answer = `<div class="flex items-start gap-gutter-sm">
+          <span class="material-symbols-outlined text-[28px] ${STATUS.FOLGA.text}" aria-hidden="true">celebration</span>
+          <div class="min-w-0">
+            <p class="font-body text-body-sm ${C.muted}">${startsToday ? 'Todos já estão livres' : 'Próxima folga juntos'}</p>
+            <p class="font-headline text-headline-md ${C.strong} tabular-nums">${E.formatShort(r.start)} a ${E.formatShort(r.end)}</p>
+            <p class="font-body text-body-md ${C.strong}">${plural(r.days, 'dia', 'dias')} com ${sel.length === 2 ? 'os dois' : `todos os ${sel.length}`} de folga${startsToday ? '' : ` • começa em ${plural(E.diffDays(t, r.start), 'dia', 'dias')}`}</p>
+          </div>
+        </div>
+        <button type="button" data-action="range-event" data-start="${E.toISO(r.start)}" data-end="${E.toISO(r.end)}" class="${C.btnPrimary}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">event</span>Salvar na agenda</button>`;
+    } else {
+      answer = `<div class="flex items-start gap-gutter-sm">
+          <span class="material-symbols-outlined text-[28px] ${STATUS.HOTEL.text}" aria-hidden="true">event_busy</span>
+          <div class="min-w-0">
+            <p class="font-body text-body-md ${C.strong}">Nos próximos ${period.days} dias não há nenhum dia com ${sel.length === 2 ? 'os dois' : `todos os ${sel.length}`} de folga.</p>
+            ${nearly ? `<p class="font-body text-body-sm ${C.muted}">Melhor opção: <b class="${C.strong}">${E.formatShort(nearly.start)} a ${E.formatShort(nearly.end)}</b> (${plural(nearly.days, 'dia', 'dias')}) com ${sel.length - 1} de ${sel.length} livres — ${nearly.missing.map((p) => esc(p.name)).join(', ')} ${nearly.missing.length === 1 ? 'fica' : 'ficam'} de fora em parte do período.</p>` : ''}
+            <p class="font-body text-body-sm ${C.muted}">${period.days < 365 ? 'Tente um período maior (Trimestre ou Ano) ou ' : ''}desmarque alguém.</p>
+          </div>
+        </div>`;
+    }
+
     const rangeCards = best.map((r) => `
       <li class="flex items-center justify-between gap-gutter-sm rounded p-gutter-md ${STATUS.FOLGA.badge}">
         <div class="grid grid-cols-1 gap-gutter-xs min-w-0">
@@ -1607,41 +1700,38 @@
 
     return `
       <article class="${C.card}">
-        ${sectionHeader('Selecionar participantes', 'Compare 2 ou mais escalas autorizadas',
-          `<span class="font-label text-label-sm ${C.primaryText} shrink-0">${plural(sel.length, 'selecionado', 'selecionados')}</span>`)}
+        ${sectionHeader('1. Quem você quer comparar?', 'Marque as pessoas. Cada uma aparece numa linha da escala abaixo.',
+          `<span class="font-label text-label-sm ${C.primaryText} shrink-0">${plural(sel.length, 'marcada', 'marcadas')}</span>`)}
         <ul class="grid grid-cols-1 gap-gutter-sm">${rows}</ul>
-        ${state.friends.length ? '' : `<p class="font-body text-body-sm ${C.muted}">Adicione colegas em "Gerenciar participantes" para comparar.</p>`}
+        ${state.friends.length ? '' : `<p class="font-body text-body-sm ${C.muted}">Você ainda não cadastrou colegas. Use "Adicionar colega" no fim da tela.</p>`}
       </article>
 
-      <section class="flex items-center justify-between gap-gutter-sm">
-        <div class="inline-flex p-gutter-xs rounded-md bg-light-surface-container dark:bg-dark-surface-container border ${C.divider} gap-gutter-xs" role="tablist" aria-label="Período">${periodTabs}</div>
-        <label class="flex items-center gap-gutter-xs font-label text-label-md ${C.muted}">Mín.
-          <select data-action="compare-min" aria-label="Mínimo de dias consecutivos" class="w-[72px] h-9 py-0 pl-gutter-sm pr-gutter-xl rounded border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-mono text-mono-sm">
-            ${[1, 2, 3, 4, 5, 7, 10, 14].map((n) => `<option value="${n}" ${n === minDays ? 'selected' : ''}>${n}d</option>`).join('')}
-          </select>
-        </label>
-      </section>
+      <article class="${C.card}" aria-live="polite">
+        ${sectionHeader('2. Resultado', '')}
+        ${answer}
+      </article>
 
       <article class="${C.card}">
-        ${sectionHeader('Calendário compartilhado', `Próximos ${period.days} dias a partir de ${startLabel}`,
-          `<span class="material-symbols-outlined ${C.muted} text-[20px]" aria-hidden="true">calendar_month</span>`)}
-        ${enough ? calendar : emptyRow('Selecione pelo menos 2 participantes.')}
+        ${sectionHeader('3. Escala lado a lado', `${period.label === 'Mês' ? 'Próximas 4 semanas' : period.label === 'Trimestre' ? 'Próximos 3 meses' : 'Próximos 12 meses'} a partir de hoje`)}
+        <div class="inline-flex self-start p-gutter-xs rounded-md bg-light-surface-container dark:bg-dark-surface-container border ${C.divider} gap-gutter-xs" role="tablist" aria-label="Período">${periodTabs}</div>
+        ${enough ? timeline : emptyRow('Marque pelo menos 2 pessoas.')}
         ${dayInfo}
-        <div class="flex flex-wrap items-center gap-gutter-md pt-gutter-sm border-t ${C.divider}">
-          ${['all', 'some', 'none'].map((k) => `<span class="flex items-center gap-gutter-xs"><span class="w-2.5 h-2.5 rounded-full ${COVERAGE[k].dot}"></span><span class="font-label text-label-sm ${C.muted}">${COVERAGE[k].label}</span></span>`).join('')}
-        </div>
       </article>
 
       <article class="${C.card}">
-        ${sectionHeader('Melhores períodos para viajar', `Mínimo de ${plural(minDays, 'dia consecutivo', 'dias consecutivos')} juntos`,
-          `<span class="material-symbols-outlined ${STATUS.FOLGA.text} text-[22px]" aria-hidden="true">flight_takeoff</span>`)}
-        <ul class="grid grid-cols-1 gap-gutter-sm">${!enough ? emptyRow('Selecione pelo menos 2 participantes.')
-          : rangeCards || emptyRow(`Nenhum período de ${plural(minDays, 'dia', 'dias')} ou mais com todos de folga. Tente outro período ou um mínimo menor.`)}</ul>
+        ${sectionHeader('Períodos para viajar juntos', 'Todos de folga ao mesmo tempo',
+          `<label class="flex items-center gap-gutter-xs font-label text-label-md ${C.muted} shrink-0">Mín.
+            <select data-action="compare-min" aria-label="Mínimo de dias consecutivos" class="w-[72px] h-9 py-0 pl-gutter-sm pr-gutter-xl rounded border-light-outline-variant dark:border-dark-outline-variant bg-light-surface-container-lowest dark:bg-dark-surface-container text-light-on-surface dark:text-dark-on-surface font-mono text-mono-sm">
+              ${[1, 2, 3, 4, 5, 7, 10, 14].map((n) => `<option value="${n}" ${n === minDays ? 'selected' : ''}>${n}d</option>`).join('')}
+            </select>
+          </label>`)}
+        <ul class="grid grid-cols-1 gap-gutter-sm">${!enough ? emptyRow('Marque pelo menos 2 pessoas.')
+          : rangeCards || emptyRow(`Nenhum período de ${plural(minDays, 'dia', 'dias')} ou mais com todos de folga nos próximos ${period.days} dias.`)}</ul>
       </article>
 
       <details id="manage-participants" class="${C.card}" ${ui.manageOpen || fe || !state.friends.length ? 'open' : ''}>
         <summary class="flex items-center justify-between gap-gutter-sm cursor-pointer list-none">
-          <span class="font-body text-title-md ${C.strong}">Gerenciar participantes</span>
+          <span class="font-body text-title-md ${C.strong}">Adicionar ou editar colegas</span>
           <span class="material-symbols-outlined ${C.muted} text-[20px]" aria-hidden="true">manage_accounts</span>
         </summary>
         <ul class="grid grid-cols-1 gap-gutter-sm">${friendList || emptyRow('Nenhum colega cadastrado.')}</ul>
@@ -2998,10 +3088,17 @@ Script.complete();
         ui.comparePeriod = el.dataset.period;
         rerender();
         break;
-      case 'compare-day':
-        ui.compareDay = ui.compareDay === el.dataset.date ? null : el.dataset.date;
+      case 'compare-day': {
+        const sc = $('#timeline-scroll');
+        const left = sc ? sc.scrollLeft : 0;
+        ui.compareDay = !el.dataset.date || ui.compareDay === el.dataset.date ? null : el.dataset.date;
         rerender();
+        const sc2 = $('#timeline-scroll');
+        if (sc2) sc2.scrollLeft = left;
+        const info = $('#compare-day-info');
+        if (info && el.closest('#timeline-scroll')) info.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
         break;
+      }
       case 'range-event': {
         const start = E.parseISO(el.dataset.start);
         const end = E.parseISO(el.dataset.end);
