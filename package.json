@@ -5,7 +5,7 @@
   "description": "Escala offshore: status do ciclo, calendário, folgas em comum, finanças e cursos.",
   "scripts": {
     "start": "python3 -m http.server 8080",
-    "test": "node --test tests/engine.test.js tests/api.test.mjs",
+    "test": "node --test tests/engine.test.js tests/xlsx.test.js tests/api.test.mjs",
     "build:css": "tailwindcss -i src/input.css -o css/app.css --minify",
     "watch:css": "tailwindcss -i src/input.css -o css/app.css --watch"
   },

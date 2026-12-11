@@ -42,6 +42,13 @@ O ciclo tem `dias embarcado + dias de folga`. A partir de uma data de embarque d
 - **Meus voos** (`#voos`): voos de embarque/desembarque ligados à escala, aviso no Início, links para o painel público do offvoos.com.br (base) e para o alerta no Telegram (unidade).
 - **Radar ao vivo**: posições ADS-B da [OpenSky Network](https://openskynetwork.github.io/opensky-api/rest.html) sobre as bacias de Campos e Santos. O aparelho consulta a OpenSky direto (cota grátis por aparelho); `/api/radar` é a reserva no servidor, com cache de 60 s e uso opcional de `OPENSKY_CLIENT_ID`/`OPENSKY_CLIENT_SECRET`.
 
+## Embarque, dobras, lembretes e exportação
+
+- **Exportar a tabela de folgas** (tela Folgas → Excel / Imagem): planilha `.xlsx` com as cores da escala (EMB, E, DSB, DOB, HTL, FER) gerada no próprio aparelho por `js/xlsx.js`, e imagem PNG pronta para o WhatsApp. No celular abre a folha de compartilhamento.
+- **Meu embarque** (`#embarque`): checklist com itens sugeridos que recomeça sozinho a cada embarque, e diário com anotações agrupadas por embarque.
+- **Dobras e férias** (`#controle`): resumo por ano das dobras, férias (saldo do direito anual), horas extras e folgas extras, com valor estimado (diária de dobra × dias + hora extra × horas).
+- **Lembretes no celular** (`#lembretes`): notificações de embarque, desembarque, documentos, voos e tarefas. Aparecem ao abrir o app; no Android com o app instalado também com ele fechado (Periodic Background Sync no `sw.js`). Para qualquer celular, há também um `.ics` com alarmes para a agenda.
+
 ## Contas e login
 
 No site publicado, a primeira tela é o login (abas Entrar, Cadastrar e Recuperar):

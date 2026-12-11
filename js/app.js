@@ -68,6 +68,13 @@
   };
 
   const PRESET_REGIMES = ['14x14', '28x28', '21x21'];
+  const CHECK_GROUPS = { docs: 'Documentos', mala: 'Mala', antes: 'Antes de sair' };
+  const DEFAULT_CHECKLIST = [
+    ['docs', 'Crachá / cartão de acesso'], ['docs', 'Documento com foto'], ['docs', 'ASO e certificados (CBSP, HUET…)'], ['docs', 'Confirmação do voo'],
+    ['mala', 'Roupas para o embarque'], ['mala', 'Remédios de uso contínuo'], ['mala', 'Carregador e fones'], ['mala', 'Itens de higiene'],
+    ['antes', 'Transporte até a base confirmado'], ['antes', 'Contas do mês pagas'], ['antes', 'Avisar a família do horário do voo'],
+  ].map(([group, text], i) => ({ id: 'ck' + i, group, text }));
+  const REM_DEFAULT = { on: false, embark: 3, disembark: 1, docs: 30, flights: true, tasks: true };
 
   // ---------- Estado ----------
 
@@ -117,6 +124,11 @@
       friends: [],
       adjustments: [],
       flights: [],
+      diary: [],
+      checklist: DEFAULT_CHECKLIST.map((c) => Object.assign({}, c)),
+      checkDone: { key: '', ids: [] },
+      reminders: Object.assign({}, REM_DEFAULT),
+      control: { ferias: 30, dobraValue: 0, hourValue: 0 },
     };
   }
 
@@ -132,7 +144,10 @@
     const base = emptyState();
     const s = Object.assign(base, data || {});
     s.profile = Object.assign(emptyState().profile, s.profile || {});
-    ['tasks', 'courses', 'finances', 'friends', 'adjustments', 'flights'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+    ['tasks', 'courses', 'finances', 'friends', 'adjustments', 'flights', 'diary', 'checklist'].forEach((k) => { if (!Array.isArray(s[k])) s[k] = []; });
+    if (!s.checkDone || !Array.isArray(s.checkDone.ids)) s.checkDone = { key: '', ids: [] };
+    s.reminders = Object.assign({}, REM_DEFAULT, s.reminders || {});
+    s.control = Object.assign({ ferias: 30, dobraValue: 0, hourValue: 0 }, s.control || {});
     return s;
   }
 
@@ -151,11 +166,14 @@
     try { localStorage.setItem(STORAGE_KEY, JSON.stringify(state)); } catch (e) {}
   }
 
+  let remTimer = null;
   function save() {
     state.updatedAt = Date.now();
     state.touched = true;
     saveLocal();
     pushCloud();
+    clearTimeout(remTimer);
+    remTimer = setTimeout(() => { if (typeof checkReminders === 'function') checkReminders(); }, 1500);
   }
 
   async function pushCloud() {
@@ -805,6 +823,8 @@
       const d = E.diffDays(t, E.parseISO(nf.date));
       if (d >= 0 && d <= 1) list.push({ icon: nf.direction === 'volta' ? 'flight_land' : 'flight_takeoff', tone: 'soon', text: `Voo ${d === 0 ? 'hoje' : 'amanhã'}${nf.time ? ' às ' + nf.time : ''}: ${flightRoute(nf)}` });
     }
+    const ck = checklistState();
+    if (!ck.target.onboard && ck.target.days <= 3 && ck.left > 0) list.push({ icon: 'checklist', tone: 'soon', text: `Embarque ${ck.target.days === 0 ? 'hoje' : ck.target.days === 1 ? 'amanhã' : `em ${ck.target.days} dias`}: faltam ${plural(ck.left, 'item', 'itens')} no checklist` });
     const s = E.cycleSummary(t, mySched());
     if (s.info.type === 'HOTEL') list.push({ icon: 'hotel', tone: 'soon', text: 'Hoje é dia de hotel — embarque amanhã' });
     else if (s.daysToHotel > 0 && s.daysToHotel <= 2) list.push({ icon: 'hotel', tone: 'soon', text: `Hotel em ${plural(s.daysToHotel, 'dia', 'dias')} (${E.formatBR(s.hotelDate)})` });
@@ -839,6 +859,15 @@
     } else if (currentRoute() === 'voos') {
       $('#greeting').textContent = 'Troca de turma';
       $('#user-name').textContent = 'Meus voos';
+    } else if (currentRoute() === 'embarque') {
+      $('#greeting').textContent = 'Checklist e diário';
+      $('#user-name').textContent = 'Meu embarque';
+    } else if (currentRoute() === 'controle') {
+      $('#greeting').textContent = 'Resumo do ano';
+      $('#user-name').textContent = 'Dobras e férias';
+    } else if (currentRoute() === 'lembretes') {
+      $('#greeting').textContent = 'Avisos no celular';
+      $('#user-name').textContent = 'Lembretes';
     } else if (currentRoute() === 'widget') {
       $('#greeting').textContent = 'PWA & Atalhos';
       $('#user-name').textContent = 'Widget de Contagem';
@@ -1489,6 +1518,23 @@
     return free === people.length ? 'all' : free === 0 ? 'none' : 'some';
   }
 
+  const WD3 = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
+  const ddmm = (d) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
+  // Código de cada célula no estilo da planilha da escala (EMB, E, DSB, DOB, HTL, FER; vazio = folga)
+  function codeOf(p, d) {
+    const st = E.getDayStatus(d, p.sched);
+    if (st.type === 'EMBARCADO') {
+      if (st.dobra) return 'DOB';
+      if (E.getDayStatus(E.addDays(d, -1), p.sched).type !== 'EMBARCADO') return 'EMB';
+      return 'E';
+    }
+    // O dia do desembarque é o 1º dia de folga (dia em que volta para casa)
+    if (st.type === 'FOLGA' && E.getDayStatus(E.addDays(d, -1), p.sched).type === 'EMBARCADO') return 'DSB';
+    if (st.type === 'HOTEL') return 'HTL';
+    if (st.type === 'FERIAS') return 'FER';
+    return '';
+  }
+
   function viewFolgas() {
     const t = today();
     const all = participants();
@@ -1520,22 +1566,6 @@
     const freeCount = days.map((d) => freeOn(d, sel).length);
     const todayISO = E.toISO(t);
     const selISO = ui.compareDay;
-    const WD3 = ['DOM', 'SEG', 'TER', 'QUA', 'QUI', 'SEX', 'SÁB'];
-    const ddmm = (d) => `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}`;
-    const addD = (d, n) => { const x = new Date(d); x.setDate(x.getDate() + n); return x; };
-    // Código de cada célula no estilo da planilha da escala
-    const codeOf = (p, d) => {
-      const st = statusOf(p, d);
-      if (st.type === 'EMBARCADO') {
-        if (st.dobra) return 'DOB';
-        if (statusOf(p, addD(d, -1)).type !== 'EMBARCADO') return 'EMB';
-        if (statusOf(p, addD(d, 1)).type !== 'EMBARCADO') return 'DSB';
-        return 'E';
-      }
-      if (st.type === 'HOTEL') return 'HTL';
-      if (st.type === 'FERIAS') return 'FER';
-      return '';
-    };
     const CODE_CLS = {
       EMB: 'bg-[#2fc84a] text-[#0b2e12] font-bold',
       DSB: 'bg-[#2fc84a] text-[#0b2e12] font-bold',
@@ -1605,7 +1635,12 @@
         <p class="font-body text-body-sm ${C.muted} flex items-start gap-gutter-sm">
           <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">swipe</span>
           <span>Arraste a tabela para o lado para ver mais dias. Toque em um dia para ver quem está livre.</span>
-        </p>`;
+        </p>
+        <div class="grid grid-cols-2 gap-gutter-sm">
+          <button type="button" data-action="export-folgas-xlsx" class="${C.btnOutline}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">table_view</span>Excel</button>
+          <button type="button" data-action="export-folgas-png" class="${C.btnOutline}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">image</span>Imagem</button>
+        </div>
+        <p class="font-body text-body-sm ${C.muted} -mt-gutter-xs">Exporta a tabela do período escolhido para enviar no grupo da equipe.</p>`;
     }
 
     // ---- Detalhe do dia tocado ----
@@ -1761,6 +1796,143 @@
 
   // ---------- Tela: Finanças ----------
 
+  // ---------- Exportar a tabela de folgas (Excel e imagem) ----------
+
+  function folgasExportData() {
+    const t = today();
+    const sel = selectedParticipants(participants());
+    const period = PERIODS[ui.comparePeriod] || PERIODS.mes;
+    const days = [];
+    for (let i = 0; i < period.days; i++) days.push(E.addDays(t, i));
+    const names = sel.map((p) => (p.id === 'me' ? (state.profile.name && state.profile.name !== 'Seu nome' ? state.profile.name : 'Você') : p.name));
+    const codes = sel.map((p) => days.map((d) => codeOf(p, d)));
+    const free = days.map((d) => freeOn(d, sel).length);
+    return { t, sel, days, names, codes, free, period };
+  }
+
+  const exportName = (ext) => `escala-equipe-${E.toISO(today())}.${ext}`;
+
+  async function shareOrSave(blob, filename, label) {
+    const touch = window.matchMedia && window.matchMedia('(pointer: coarse)').matches;
+    try {
+      const file = new File([blob], filename, { type: blob.type });
+      if (touch && navigator.canShare && navigator.canShare({ files: [file] })) {
+        await navigator.share({ files: [file], title: label });
+        return;
+      }
+    } catch (err) {
+      if (err && err.name === 'AbortError') return;
+    }
+    saveFile(filename, blob, blob.type, label);
+  }
+
+  function exportFolgasXlsx() {
+    const x = folgasExportData();
+    if (x.sel.length < 1) return toast('Marque pelo menos 1 pessoa');
+    const last = x.days[x.days.length - 1];
+    const rows = [
+      [{ v: `Escala da equipe — ${E.formatBR(x.days[0])} a ${E.formatBR(last)}`, s: 'title' }],
+      [{ v: 'EMB = embarque • E = embarcado • DSB = desembarque • DOB = dobra • HTL = hotel • FER = férias • em branco = folga', s: 'note' }],
+      [{ v: 'NOME', s: 'head' }].concat(x.days.map((d, i) => ({ v: WD3[d.getDay()], s: i === 0 ? 'headToday' : 'head' }))),
+      [{ v: '', s: 'head' }].concat(x.days.map((d, i) => ({ v: ddmm(d), s: i === 0 ? 'headToday' : 'head' }))),
+    ];
+    x.names.forEach((n, r) => rows.push([{ v: n.toUpperCase(), s: 'name' }].concat(x.codes[r].map((c) => ({ v: c, s: c || 'free' })))));
+    rows.push([{ v: 'TODOS DE FOLGA', s: 'name' }].concat(x.free.map((n) => (n === x.sel.length ? { v: '✓', s: 'all' } : { v: `${n}/${x.sel.length}`, s: 'part' }))));
+    const bytes = Xlsx.build({
+      sheet: 'Escala da equipe',
+      rows,
+      widths: [Math.min(40, Math.max(16, ...x.names.map((n) => n.length + 2)))].concat(x.days.map(() => 7)),
+      freeze: { row: 4, col: 1 },
+      heights: [22],
+    });
+    shareOrSave(new Blob([bytes], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' }), exportName('xlsx'), 'Planilha Excel');
+  }
+
+  const PNG_MAX_DAYS = 62;
+  const PNG_COLORS = {
+    EMB: ['#2fc84a', '#0b2e12'], DSB: ['#2fc84a', '#0b2e12'], E: ['#71879a', '#ffffff'], DOB: ['#4b5f70', '#ffffff'],
+    HTL: ['#f2a65a', '#3d2207'], FER: ['#a8d8e8', '#0f3a4a'],
+  };
+
+  function exportFolgasPng() {
+    const x = folgasExportData();
+    if (x.sel.length < 1) return toast('Marque pelo menos 1 pessoa');
+    const days = x.days.slice(0, PNG_MAX_DAYS);
+    const S = 2;
+    const nameW = 170, colW = 46, rowH = 30, headH = 42, titleH = 56, legendH = 56, pad = 16;
+    const W = pad * 2 + nameW + colW * days.length;
+    const H = titleH + headH + rowH * (x.sel.length + 1) + legendH + pad;
+    const cv = document.createElement('canvas');
+    cv.width = W * S; cv.height = H * S;
+    const g = cv.getContext('2d');
+    g.scale(S, S);
+    const font = (w, px) => `${w} ${px}px system-ui, -apple-system, "Segoe UI", Roboto, Arial, sans-serif`;
+    g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+    g.fillStyle = '#111827'; g.font = font(700, 18); g.textBaseline = 'middle';
+    g.fillText(`Escala da equipe — ${E.formatBR(days[0])} a ${E.formatBR(days[days.length - 1])}`, pad, 24);
+    g.fillStyle = '#6b7280'; g.font = font(400, 12);
+    g.fillText('Gerado pelo EscalaOff', pad, 44);
+    let y = titleH;
+    // Cabeçalho
+    g.fillStyle = '#1f5fbf'; g.fillRect(pad, y, nameW + colW * days.length, headH);
+    g.fillStyle = '#ffffff'; g.font = font(700, 13); g.textAlign = 'left';
+    g.fillText('NOME', pad + 8, y + headH / 2);
+    g.textAlign = 'center';
+    days.forEach((d, i) => {
+      const cx = pad + nameW + colW * i;
+      if (i === 0) { g.fillStyle = '#0d3f8a'; g.fillRect(cx, y, colW, headH); }
+      g.fillStyle = E.holidayOn(d) ? '#ffd2d2' : '#ffffff';
+      g.font = font(700, 11); g.fillText(WD3[d.getDay()], cx + colW / 2, y + 13);
+      g.font = font(400, 11); g.fillText(ddmm(d), cx + colW / 2, y + 29);
+      g.strokeStyle = 'rgba(255,255,255,.3)'; g.beginPath(); g.moveTo(cx + 0.5, y); g.lineTo(cx + 0.5, y + headH); g.stroke();
+    });
+    y += headH;
+    const drawRow = (label, labelColor, cellFn) => {
+      g.textAlign = 'left'; g.fillStyle = labelColor; g.font = font(700, 12);
+      let text = label;
+      while (g.measureText(text).width > nameW - 14 && text.length > 3) text = text.slice(0, -2);
+      if (text !== label) text = text.slice(0, -1) + '…';
+      g.fillText(text, pad + 8, y + rowH / 2);
+      days.forEach((d, i) => cellFn(i, pad + nameW + colW * i));
+      g.strokeStyle = '#d1d5db'; g.beginPath(); g.moveTo(pad, y + rowH + 0.5); g.lineTo(pad + nameW + colW * days.length, y + rowH + 0.5); g.stroke();
+      y += rowH;
+    };
+    x.names.forEach((n, r) => drawRow(n.toUpperCase(), '#111827', (i, cx) => {
+      const c = x.codes[r][i];
+      g.strokeStyle = '#e5e7eb'; g.strokeRect(cx + 0.5, y + 0.5, colW, rowH);
+      if (!c) return;
+      const [bg, fg] = PNG_COLORS[c];
+      g.fillStyle = bg; g.fillRect(cx + 1, y + 1, colW - 2, rowH - 2);
+      g.fillStyle = fg; g.font = font(c === 'E' ? 400 : 700, 11); g.textAlign = 'center';
+      g.fillText(c, cx + colW / 2, y + rowH / 2);
+    }));
+    drawRow('TODOS DE FOLGA', '#15803d', (i, cx) => {
+      const n = x.free[i];
+      const all = n === x.sel.length;
+      if (all) { g.fillStyle = '#d7f5dd'; g.fillRect(cx + 1, y + 1, colW - 2, rowH - 2); }
+      g.fillStyle = all ? '#15803d' : '#6b7280'; g.font = font(all ? 700 : 400, all ? 15 : 11); g.textAlign = 'center';
+      g.fillText(all ? '✓' : `${n}/${x.sel.length}`, cx + colW / 2, y + rowH / 2);
+    });
+    g.strokeStyle = '#9ca3af'; g.beginPath(); g.moveTo(pad + nameW + 0.5, titleH); g.lineTo(pad + nameW + 0.5, y); g.stroke();
+    // Legenda
+    let lx = pad;
+    const ly = y + 26;
+    g.textAlign = 'left';
+    [['EMB', 'Embarque'], ['E', 'Embarcado'], ['DSB', 'Desembarque'], ['DOB', 'Dobra'], ['HTL', 'Hotel'], ['FER', 'Férias'], ['', 'Em branco = folga']].forEach(([c, l]) => {
+      const [bg, fg] = c ? PNG_COLORS[c] : ['#ffffff', '#111827'];
+      g.fillStyle = bg; g.fillRect(lx, ly - 10, 34, 20);
+      g.strokeStyle = '#d1d5db'; g.strokeRect(lx + 0.5, ly - 9.5, 34, 20);
+      g.fillStyle = fg; g.font = font(700, 10); g.textAlign = 'center'; g.fillText(c, lx + 17, ly);
+      g.textAlign = 'left'; g.fillStyle = '#374151'; g.font = font(400, 12); g.fillText(l, lx + 40, ly);
+      lx += 40 + g.measureText(l).width + 18;
+    });
+    cv.toBlob((blob) => {
+      if (!blob) return toast('Não foi possível gerar a imagem');
+      shareOrSave(blob, exportName('png'), 'Imagem da escala');
+      if (x.days.length > PNG_MAX_DAYS) toast(`A imagem mostra os primeiros ${PNG_MAX_DAYS} dias. Use o Excel para o período todo.`);
+    }, 'image/png');
+  }
+
   function viewFinancas() {
     const m = ui.financeMonth;
     const entries = monthEntries(m);
@@ -1846,6 +2018,9 @@
       ${accountCard()}
       ${linkCard('#documentos', 'badge', 'Documentos e certificados', docs.total ? `${docs.okCount} de ${docs.total} em dia${docs.attention ? ` • ${docs.attention} precisam de atenção` : ''}` : 'ASO, CBSP, HUET, NRs, passaporte…', docs.attention ? 'text-light-error dark:text-dark-error' : C.primaryText)}
       ${linkCard('#voos', 'helicopter', 'Meus voos', flightSubtitle(), C.primaryText)}
+      ${(() => { const ck = checklistState(); return linkCard('#embarque', 'checklist', 'Meu embarque', `Checklist ${ck.total - ck.left}/${ck.total} • diário de bordo`, C.primaryText); })()}
+      ${(() => { const r = controlYear(today().getFullYear()); return linkCard('#controle', 'more_time', 'Dobras e férias', `${r.dobraDays} dias de dobra • ${r.feriasLeft} dias de férias de saldo`, C.primaryText); })()}
+      ${linkCard('#lembretes', 'notifications_active', 'Lembretes no celular', state.reminders.on ? 'Ativos' : 'Avisos de embarque, voos e documentos', C.primaryText)}
       <a href="#widget" class="rounded-lg bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ${C.divider} p-gutter-lg flex items-center justify-between gap-gutter-sm hover:bg-light-surface-container-low dark:hover:bg-dark-surface-container transition-colors duration-state-change">
         <span class="flex items-center gap-gutter-md min-w-0">
           <span class="material-symbols-outlined ${C.primaryText} text-[24px]" aria-hidden="true">widgets</span>
@@ -2558,9 +2733,423 @@ Script.complete();
 
   // ---------- Rotas ----------
 
-  const ROUTES = { inicio: viewInicio, escala: viewEscala, folgas: viewFolgas, financas: viewFinancas, mais: viewMais, widget: viewWidget, documentos: viewDocumentos, voos: viewVoos };
+  // ---------- Meu embarque: checklist e diário ----------
+
+
+  // Primeiro dia da sequência embarcada que contém a data (ou null se não estiver embarcado)
+  function embarkStartFor(date, sched = mySched()) {
+    if (E.getDayStatus(date, sched).type !== 'EMBARCADO') return null;
+    let d = date;
+    for (let i = 0; i < 240 && E.getDayStatus(E.addDays(d, -1), sched).type === 'EMBARCADO'; i++) d = E.addDays(d, -1);
+    return d;
+  }
+
+  function embarkEndFor(start, sched = mySched()) {
+    let d = start;
+    for (let i = 0; i < 240 && E.getDayStatus(E.addDays(d, 1), sched).type === 'EMBARCADO'; i++) d = E.addDays(d, 1);
+    return d;
+  }
+
+  // Embarque que o checklist está preparando: o atual (se embarcado) ou o próximo
+  function checklistTarget() {
+    const t = today();
+    const sched = mySched();
+    const cur = embarkStartFor(t, sched);
+    if (cur) {
+      // Embarcado: o checklist já prepara o próximo embarque
+      let d = E.addDays(embarkEndFor(cur, sched), 1);
+      for (let i = 0; i < 400 && E.getDayStatus(d, sched).type !== 'EMBARCADO'; i++) d = E.addDays(d, 1);
+      return { date: d, onboard: true, since: cur, days: E.diffDays(t, d) };
+    }
+    const s = E.cycleSummary(t, sched);
+    return { date: s.embarkDate, onboard: false, days: E.diffDays(t, s.embarkDate) };
+  }
+
+  function checklistState() {
+    const target = checklistTarget();
+    const key = E.toISO(target.date);
+    const done = state.checkDone && state.checkDone.key === key ? state.checkDone.ids.filter((id) => state.checklist.some((c) => c.id === id)) : [];
+    return { target, key, done, total: state.checklist.length, left: state.checklist.length - done.length };
+  }
+
+  function checklistItem(c, done) {
+    const on = done.includes(c.id);
+    return `<li class="flex items-center gap-gutter-sm min-h-[44px] px-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container">
+      <label class="flex items-center gap-gutter-sm flex-1 min-w-0 cursor-pointer py-gutter-xs">
+        <input type="checkbox" data-action="toggle-check" data-id="${c.id}" ${on ? 'checked' : ''} class="w-5 h-5 rounded-sm border-light-outline dark:border-dark-outline text-light-primary focus:ring-light-primary">
+        <span class="font-body text-body-md ${C.strong} ${on ? 'line-through opacity-60' : ''}">${esc(c.text)}</span>
+      </label>
+      <button type="button" data-action="delete" data-kind="checklist" data-id="${c.id}" aria-label="Remover ${esc(c.text)}" class="${C.btnIcon}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">close</span></button>
+    </li>`;
+  }
+
+  function diaryGroups() {
+    const sched = mySched();
+    const groups = new Map();
+    [...state.diary].sort((a, b) => b.date.localeCompare(a.date)).forEach((d) => {
+      const start = embarkStartFor(E.parseISO(d.date), sched);
+      const key = start ? E.toISO(start) : 'terra-' + d.date.slice(0, 7);
+      if (!groups.has(key)) {
+        const title = start
+          ? `Embarque de ${ddmm(start)} a ${E.formatBR(embarkEndFor(start, sched))}`
+          : `Em terra • ${E.MONTHS[Number(d.date.slice(5, 7)) - 1]} ${d.date.slice(0, 4)}`;
+        groups.set(key, { title, onboard: !!start, items: [] });
+      }
+      groups.get(key).items.push(d);
+    });
+    return [...groups.values()];
+  }
+
+  function viewEmbarque() {
+    const ck = checklistState();
+    const tg = ck.target;
+    const pct = ck.total ? Math.round(((ck.total - ck.left) / ck.total) * 100) : 0;
+    const de = editingItem('diary');
+    const groups = Object.keys(CHECK_GROUPS).map((g) => {
+      const items = state.checklist.filter((c) => (CHECK_GROUPS[c.group] ? c.group : 'antes') === g);
+      if (!items.length) return '';
+      return `<div class="grid grid-cols-1 gap-gutter-xs">
+        <p class="font-label text-label-md ${C.muted} uppercase tracking-wide">${CHECK_GROUPS[g]}</p>
+        <ul class="grid grid-cols-1 gap-gutter-xs">${items.map((c) => checklistItem(c, ck.done)).join('')}</ul>
+      </div>`;
+    }).join('');
+    const diary = diaryGroups().map((g) => `
+      <section class="grid grid-cols-1 gap-gutter-xs">
+        <p class="flex items-center gap-gutter-xs font-label text-label-md ${C.muted}"><span class="material-symbols-outlined text-[16px]" aria-hidden="true">${g.onboard ? 'directions_boat' : 'home'}</span>${esc(g.title)}</p>
+        <ul class="grid grid-cols-1 gap-gutter-xs">${g.items.map((d) => `
+          <li class="p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container grid grid-cols-1 gap-1">
+            <div class="flex items-center justify-between gap-gutter-sm">
+              <p class="font-label text-label-md ${C.strong}">${WEEKDAYS_LONG[E.parseISO(d.date).getDay()]}, ${E.formatBR(E.parseISO(d.date))}${d.unit ? ` • ${esc(d.unit)}` : ''}</p>
+              <div class="flex shrink-0 -mr-gutter-xs">${rowActions('diary', d.id, 'anotação')}</div>
+            </div>
+            <p class="font-body text-body-md ${C.strong} whitespace-pre-line break-words">${esc(d.text)}</p>
+          </li>`).join('')}</ul>
+      </section>`).join('');
+
+    return `
+      <article class="${C.card}">
+        <header class="flex items-center justify-between gap-gutter-sm">
+          <div class="min-w-0">
+            <h2 class="font-body text-title-md ${C.strong}">Próximo embarque</h2>
+            <p class="font-body text-body-sm ${C.muted}">${E.formatBR(tg.date)} • ${tg.days === 0 ? 'hoje' : tg.days === 1 ? 'amanhã' : `em ${tg.days} dias`}${state.profile.unit ? ` • ${esc(state.profile.unit)}` : ''}</p>
+            ${tg.onboard ? `<p class="font-body text-body-sm ${STATUS.EMBARCADO.text}">Você está embarcado desde ${E.formatBR(tg.since)}</p>` : ''}
+          </div>
+          <span class="font-mono text-mono-sm ${ck.left ? C.muted : STATUS.FOLGA.text} shrink-0">${ck.total - ck.left}/${ck.total}</span>
+        </header>
+        <div class="h-2 rounded-full bg-light-surface-container dark:bg-dark-surface-container overflow-hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Checklist pronto">
+          <div class="h-full rounded-full bg-light-folga dark:bg-dark-folga" style="width:${pct}%"></div>
+        </div>
+        <p class="font-body text-body-sm ${C.muted}">${ck.total ? (ck.left ? `Faltam ${plural(ck.left, 'item', 'itens')}. O checklist recomeça sozinho a cada embarque.` : 'Tudo pronto para o embarque!') : 'Adicione os itens que você sempre leva.'}</p>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Checklist de embarque', 'Marque o que já está pronto', ck.done.length ? `<button type="button" data-action="check-reset" class="font-label text-label-md ${C.primaryText} shrink-0">Desmarcar tudo</button>` : '')}
+        ${groups || emptyRow('Nenhum item no checklist.')}
+        <form data-form="check-item" class="grid grid-cols-[1fr_auto] gap-gutter-sm pt-gutter-sm border-t ${C.divider}">
+          <label class="${C.label} col-span-2">Novo item<input name="text" required maxlength="60" class="${C.input}" placeholder="Ex.: Protetor solar"></label>
+          <select name="group" aria-label="Grupo" class="${C.input}">${Object.entries(CHECK_GROUPS).map(([k, l]) => `<option value="${k}">${l}</option>`).join('')}</select>
+          <button type="submit" class="${C.btnPrimary}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>Adicionar</button>
+        </form>
+        ${state.checklist.length < DEFAULT_CHECKLIST.length ? `<button type="button" data-action="check-defaults" class="${C.btnOutline}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">restart_alt</span>Repor itens sugeridos</button>` : ''}
+      </article>
+
+      <article class="${C.card}" id="diary-card">
+        ${sectionHeader('Diário de embarque', 'Anotações separadas por embarque')}
+        <form data-form="diary" class="grid grid-cols-2 gap-gutter-sm">
+          <label class="${C.label}">Data${dateField('date', esc(de ? de.date : E.toISO(today())), true)}</label>
+          <label class="${C.label}">Unidade<input name="unit" maxlength="30" value="${esc(de ? de.unit || '' : state.profile.unit || '')}" class="${C.input}" placeholder="Ex.: P-74"></label>
+          <label class="${C.label} col-span-2">Anotação<textarea name="text" required maxlength="1000" rows="3" class="${C.input} h-auto py-gutter-sm" placeholder="Ex.: Troca de turma tranquila. Parada na sonda dia 15.">${esc(de ? de.text : '')}</textarea></label>
+          ${formButtons('diary', de, 'Salvar anotação', 'edit_note', true)}
+        </form>
+        ${diary || emptyRow('Nenhuma anotação ainda.')}
+      </article>`;
+  }
+
+  // ---------- Dobras e férias ----------
+
+  function overlapDays(startISO, endISO, from, to) {
+    const s = E.parseISO(startISO);
+    const e = E.parseISO(endISO && endISO >= startISO ? endISO : startISO);
+    const a = s > from ? s : from;
+    const b = e < to ? e : to;
+    return b < a ? 0 : E.diffDays(a, b) + 1;
+  }
+
+  function controlYear(year) {
+    const from = new Date(year, 0, 1);
+    const to = new Date(year, 11, 31);
+    const inYear = state.adjustments.filter((a) => a.start && overlapDays(a.start, a.end, from, to) > 0);
+    const sum = (type) => inYear.filter((a) => a.type === type).reduce((s, a) => s + overlapDays(a.start, a.end, from, to), 0);
+    const ctl = state.control;
+    const dobraDays = sum('dobra');
+    const feriasDays = sum('ferias');
+    const hours = inYear.filter((a) => a.type === 'extra').reduce((s, a) => s + (Number(a.hours) || 0), 0);
+    const t = today();
+    const feriasUsed = state.adjustments.filter((a) => a.type === 'ferias' && a.start).reduce((s, a) => s + overlapDays(a.start, a.end, from, t < to ? t : to), 0);
+    return {
+      list: inYear.sort((a, b) => a.start.localeCompare(b.start)),
+      dobraDays, dobraCount: inYear.filter((a) => a.type === 'dobra').length,
+      feriasDays, feriasUsed, feriasLeft: Math.max(0, (Number(ctl.ferias) || 0) - feriasDays),
+      folgaExtra: sum('folga'), hours,
+      value: dobraDays * (Number(ctl.dobraValue) || 0) + hours * (Number(ctl.hourValue) || 0),
+    };
+  }
+
+  const money = (v) => (Number(v) || 0).toLocaleString('pt-BR', { style: 'currency', currency: 'BRL' });
+  const moneyInput = (v) => (Number(v) ? Number(v).toLocaleString('pt-BR', { minimumFractionDigits: 2, maximumFractionDigits: 2 }) : '');
+
+  function statTile(icon, label, value, sub, tone) {
+    return `<div class="rounded p-gutter-md bg-light-surface-container-low dark:bg-dark-surface-container grid grid-cols-1 gap-1 min-w-0">
+      <span class="flex items-center gap-gutter-xs font-label text-label-md ${C.muted}"><span class="material-symbols-outlined text-[18px] ${tone || C.primaryText}" aria-hidden="true">${icon}</span>${label}</span>
+      <span class="font-mono text-[22px] leading-tight ${C.strong} tabular-nums">${value}</span>
+      ${sub ? `<span class="font-body text-body-sm ${C.muted}">${sub}</span>` : ''}
+    </div>`;
+  }
+
+  function viewControle() {
+    const year = ui.ctlYear || today().getFullYear();
+    const r = controlYear(year);
+    const ctl = state.control;
+    const ae = editingItem('adjustments');
+    const quota = Number(ctl.ferias) || 0;
+    const fpct = quota ? Math.min(100, Math.round((r.feriasDays / quota) * 100)) : 0;
+    return `
+      <article class="${C.card}">
+        <header class="flex items-center justify-between gap-gutter-sm">
+          <button type="button" data-action="ctl-year" data-delta="-1" aria-label="Ano anterior" class="${C.btnIcon}"><span class="material-symbols-outlined" aria-hidden="true">chevron_left</span></button>
+          <h2 class="font-body text-title-md ${C.strong} tabular-nums">${year}</h2>
+          <button type="button" data-action="ctl-year" data-delta="1" aria-label="Próximo ano" class="${C.btnIcon}"><span class="material-symbols-outlined" aria-hidden="true">chevron_right</span></button>
+        </header>
+        <div class="grid grid-cols-2 gap-gutter-sm">
+          ${statTile('more_time', 'Dobras', `${r.dobraDays} d`, r.dobraCount ? plural(r.dobraCount, 'dobra', 'dobras') : 'Nenhuma no ano', STATUS.EMBARCADO.text)}
+          ${statTile('luggage', 'Férias', `${r.feriasDays} d`, quota ? `${r.feriasLeft} de ${quota} dias de saldo` : 'Defina o direito anual', STATUS.FERIAS.text)}
+          ${statTile('schedule', 'Horas extras', `${String(Math.round(r.hours * 10) / 10).replace('.', ',')} h`, '', C.primaryText)}
+          ${statTile('event_available', 'Folgas extras', `${r.folgaExtra} d`, '', STATUS.FOLGA.text)}
+        </div>
+        ${quota ? `<div class="grid grid-cols-1 gap-1">
+          <div class="flex justify-between font-label text-label-sm ${C.muted}"><span>Férias marcadas no ano</span><span>${r.feriasDays}/${quota} dias</span></div>
+          <div class="h-2 rounded-full bg-light-surface-container dark:bg-dark-surface-container overflow-hidden" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${fpct}" aria-label="Férias marcadas"><div class="h-full rounded-full ${STATUS.FERIAS.solid}" style="width:${fpct}%"></div></div>
+        </div>` : ''}
+        <div class="flex items-center justify-between gap-gutter-sm p-gutter-md rounded ${STATUS.FOLGA.badge}">
+          <span class="font-label text-label-lg">Valor estimado a receber</span>
+          <span class="font-mono text-[20px] tabular-nums">${money(r.value)}</span>
+        </div>
+        <p class="font-body text-body-sm ${C.muted}">${Number(ctl.dobraValue) || Number(ctl.hourValue) ? 'Dias de dobra × valor da diária + horas extras × valor da hora. É uma estimativa: confira no contracheque.' : 'Informe abaixo o valor da diária de dobra e da hora extra para ver a estimativa.'}</p>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader(`Lançamentos de ${year}`, 'Dobras, férias, folgas extras e horas extras', `<button type="button" data-action="ctl-add" class="font-label text-label-md ${C.primaryText} shrink-0 inline-flex items-center gap-1"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">add</span>Lançar</button>`)}
+        ${ui.ctlAdd || ae ? adjustForm(ae, E.toISO(today())) : ''}
+        <ul class="grid grid-cols-1 gap-gutter-sm">${r.list.map(adjustRow).join('') || emptyRow('Nada lançado neste ano. Toque em "Lançar" ou ajuste um dia na tela Escala.')}</ul>
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('Valores e direito a férias', 'Usados só para os cálculos acima')}
+        <form data-form="control" class="grid grid-cols-2 gap-gutter-sm">
+          <label class="${C.label}">Diária de dobra (R$)<input name="dobraValue" inputmode="decimal" value="${moneyInput(ctl.dobraValue)}" class="${C.input}" placeholder="Ex.: 850,00"></label>
+          <label class="${C.label}">Hora extra (R$)<input name="hourValue" inputmode="decimal" value="${moneyInput(ctl.hourValue)}" class="${C.input}" placeholder="Ex.: 75,00"></label>
+          <label class="${C.label} col-span-2">Dias de férias por ano<input name="ferias" type="number" min="0" max="90" value="${Number(ctl.ferias) || 0}" class="${C.input}"></label>
+          <button type="submit" class="${C.btnPrimary} col-span-2"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>Salvar valores</button>
+        </form>
+      </article>`;
+  }
+
+  // ---------- Lembretes no celular ----------
+
+  const REM_SHOWN = 'escalaoff_reminders_shown_v1';
+  const REM_CACHE = 'escalaoff-data';
+
+  // Lista dos lembretes dos próximos 12 meses: quando avisar (fire) e a data do evento
+  function reminderEvents() {
+    const r = Object.assign({}, REM_DEFAULT, state.reminders);
+    const t = today();
+    const sched = mySched();
+    const list = [];
+    const add = (key, eventDate, before, title, body, route) => {
+      const fire = E.addDays(eventDate, -before);
+      list.push({ key, fire: E.toISO(fire < t ? t : fire), event: E.toISO(eventDate), title, body, route });
+    };
+    const unit = state.profile.unit ? ` • ${state.profile.unit}` : '';
+    let prev = E.getDayStatus(E.addDays(t, -1), sched).type;
+    for (let i = 0; i < 366; i++) {
+      const d = E.addDays(t, i);
+      const cur = E.getDayStatus(d, sched).type;
+      if (r.embark !== null && r.embark >= 0 && cur === 'EMBARCADO' && prev !== 'EMBARCADO') {
+        const n = r.embark;
+        add('emb:' + E.toISO(d), d, n, n ? `Embarque em ${plural(n, 'dia', 'dias')}` : 'Embarque hoje', `${E.formatBR(d)}${unit}. Confira o checklist do embarque.`, 'embarque');
+      }
+      if (r.disembark !== null && r.disembark >= 0 && cur !== 'EMBARCADO' && prev === 'EMBARCADO') {
+        const n = r.disembark;
+        add('dsb:' + E.toISO(d), d, n, n ? `Desembarque em ${plural(n, 'dia', 'dias')}` : 'Desembarque hoje', `${E.formatBR(d)}. Bom retorno para casa!`, 'inicio');
+      }
+      prev = cur;
+    }
+    if (r.docs !== null && r.docs > 0) state.courses.forEach((c) => {
+      if (!c.expires) return;
+      const d = E.parseISO(c.expires);
+      if (E.diffDays(t, d) < -1) return;
+      add('doc:' + c.id + ':' + c.expires, d, r.docs, `${c.name} vence em breve`, `Validade: ${E.formatBR(d)}. Agende a renovação.`, 'documentos');
+    });
+    if (r.flights) state.flights.forEach((f) => {
+      const d = E.parseISO(f.date);
+      if (d < t) return;
+      add('voo:' + f.id + ':' + f.date, d, 1, `Voo ${f.direction === 'volta' ? 'de volta' : 'de embarque'}: ${E.formatBR(d)}`, `${flightRoute(f)}${f.time ? ' às ' + f.time : ''}${f.number ? ' • ' + f.number : ''}`, 'voos');
+    });
+    if (r.tasks) state.tasks.forEach((x) => {
+      if (x.done || !x.date) return;
+      const d = E.parseISO(x.date);
+      if (d < t) return;
+      add('task:' + x.id + ':' + x.date, d, 0, 'Tarefa para hoje', x.title, 'mais');
+    });
+    return list.sort((a, b) => a.fire.localeCompare(b.fire) || a.event.localeCompare(b.event));
+  }
+
+  const notifySupported = () => typeof window !== 'undefined' && 'Notification' in window && 'serviceWorker' in navigator;
+
+  async function readShown() {
+    try {
+      if (window.caches) { const res = await (await caches.open(REM_CACHE)).match('./__reminders-shown.json'); if (res) return await res.json(); }
+    } catch (e) {}
+    try { return JSON.parse(localStorage.getItem(REM_SHOWN) || '{}'); } catch (e) { return {}; }
+  }
+
+  async function writeShown(shown) {
+    // guarda só os últimos 60 dias
+    const limit = E.toISO(E.addDays(today(), -60));
+    Object.keys(shown).forEach((k) => { if (shown[k] < limit) delete shown[k]; });
+    try { localStorage.setItem(REM_SHOWN, JSON.stringify(shown)); } catch (e) {}
+    try { if (window.caches) await (await caches.open(REM_CACHE)).put('./__reminders-shown.json', new Response(JSON.stringify(shown), { headers: { 'Content-Type': 'application/json' } })); } catch (e) {}
+  }
+
+  async function showNotification(title, body, tag, route) {
+    const opts = { body, tag, icon: './icons/icon-192.png', badge: './icons/icon-192.png', data: { url: './#' + (route || 'inicio') } };
+    try {
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) { await reg.showNotification(title, opts); return true; }
+    } catch (e) {}
+    try { new Notification(title, opts); return true; } catch (e) { return false; }
+  }
+
+  // Salva a lista para o service worker avisar mesmo com o app fechado (Android/Chrome)
+  async function syncReminderCache() {
+    const r = Object.assign({}, REM_DEFAULT, state.reminders);
+    try {
+      if (!window.caches) return;
+      const events = r.on ? reminderEvents().slice(0, 200) : [];
+      await (await caches.open(REM_CACHE)).put('./__reminders.json', new Response(JSON.stringify({ updated: Date.now(), events }), { headers: { 'Content-Type': 'application/json' } }));
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (r.on && reg && 'periodicSync' in reg) {
+        const st = navigator.permissions ? await navigator.permissions.query({ name: 'periodic-background-sync' }).catch(() => null) : null;
+        if (!st || st.state === 'granted') await reg.periodicSync.register('escalaoff-reminders', { minInterval: 6 * 60 * 60 * 1000 }).catch(() => {});
+      }
+    } catch (e) {}
+  }
+
+  let remChecking = false;
+  async function checkReminders() {
+    const r = Object.assign({}, REM_DEFAULT, state.reminders);
+    syncReminderCache();
+    if (remChecking || !r.on || !notifySupported() || Notification.permission !== 'granted') return;
+    remChecking = true;
+    try {
+      const iso = E.toISO(today());
+      const shown = await readShown();
+      const due = reminderEvents().filter((ev) => ev.fire <= iso && iso <= ev.event && !shown[ev.key]);
+      for (const ev of due.slice(0, 5)) {
+        if (await showNotification(ev.title, ev.body, ev.key, ev.route)) shown[ev.key] = iso;
+      }
+      if (due.length) await writeShown(shown);
+    } finally { remChecking = false; }
+  }
+
+  // .ics com alarmes: o calendário do celular avisa mesmo sem o app aberto
+  function remindersICS() {
+    const pad = (n) => String(n).padStart(2, '0');
+    const ymd = (iso) => iso.replace(/-/g, '');
+    const now = new Date();
+    const stamp = `${now.getUTCFullYear()}${pad(now.getUTCMonth() + 1)}${pad(now.getUTCDate())}T${pad(now.getUTCHours())}${pad(now.getUTCMinutes())}00Z`;
+    const escI = (s) => String(s).replace(/\\/g, '\\\\').replace(/;/g, '\;').replace(/,/g, '\\,').replace(/\n/g, '\\n');
+    const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//EscalaOff//Lembretes//PT-BR', 'CALSCALE:GREGORIAN', 'METHOD:PUBLISH', 'X-WR-CALNAME:EscalaOff – lembretes'];
+    reminderEvents().forEach((ev) => {
+      const before = E.diffDays(E.parseISO(ev.fire), E.parseISO(ev.event));
+      const trigger = before > 0 ? `-P${before - 1}DT15H` : 'PT9H'; // 9h da manhã do dia do aviso
+      const end = E.toISO(E.addDays(E.parseISO(ev.event), 1));
+      lines.push('BEGIN:VEVENT', `UID:${ev.key.replace(/[^\w:-]/g, '')}@escalaoff`, `DTSTAMP:${stamp}`,
+        `DTSTART;VALUE=DATE:${ymd(ev.event)}`, `DTEND;VALUE=DATE:${ymd(end)}`,
+        `SUMMARY:${escI(ev.title.replace(/ em \d+ dias?$/, '').replace(/ hoje$/, ''))}`, `DESCRIPTION:${escI(ev.body)}`, 'TRANSP:TRANSPARENT',
+        'BEGIN:VALARM', 'ACTION:DISPLAY', `DESCRIPTION:${escI(ev.title)}`, `TRIGGER:${trigger}`, 'END:VALARM', 'END:VEVENT');
+    });
+    lines.push('END:VCALENDAR');
+    return lines.map((l) => (l.length > 74 ? l.match(/.{1,74}/g).join('\r\n ') : l)).join('\r\n') + '\r\n';
+  }
+
+  function remSelect(name, value, options, label) {
+    return `<select name="${name}" aria-label="${label}" class="${C.input} !w-[148px] shrink-0 h-10 py-0 pl-gutter-sm pr-gutter-xl">${options.map(([v, l]) => `<option value="${v}" ${String(value) === String(v) ? 'selected' : ''}>${l}</option>`).join('')}</select>`;
+  }
+
+  function viewLembretes() {
+    const r = Object.assign({}, REM_DEFAULT, state.reminders);
+    const sup = notifySupported();
+    const perm = sup ? Notification.permission : 'unsupported';
+    const iosNeedsInstall = isIOS() && !isStandalone();
+    let status;
+    if (iosNeedsInstall) status = { icon: 'install_mobile', tone: STATUS.HOTEL.badge, text: 'No iPhone, as notificações só funcionam com o app instalado: toque em Compartilhar → "Adicionar à Tela de Início" e abra o EscalaOff por lá. Enquanto isso, use a agenda abaixo.' };
+    else if (!sup) status = { icon: 'notifications_off', tone: STATUS.HOTEL.badge, text: 'Este navegador não mostra notificações. Use a opção da agenda abaixo, que funciona em qualquer celular.' };
+    else if (perm === 'denied') status = { icon: 'notifications_off', tone: 'bg-light-error-container dark:bg-dark-error-container text-light-on-error-container dark:text-dark-on-error-container', text: 'As notificações estão bloqueadas para este site. Libere em Configurações do navegador → Notificações e volte aqui.' };
+    else if (perm === 'granted' && r.on) status = { icon: 'notifications_active', tone: STATUS.FOLGA.badge, text: 'Lembretes ativos neste aparelho. Você recebe o aviso ao abrir o app e, no Android com o app instalado, também com ele fechado.' };
+    else status = { icon: 'notifications', tone: 'bg-light-primary-container dark:bg-dark-primary-container text-light-on-primary-container dark:text-dark-on-primary-container', text: 'Ative para receber avisos de embarque, desembarque, voos e documentos.' };
+    const next = r.on ? reminderEvents().slice(0, 6) : [];
+    const days = (n, zero) => [[0, zero], [1, '1 dia antes'], [2, '2 dias antes'], [3, '3 dias antes'], [5, '5 dias antes'], [7, '7 dias antes']].filter(([v]) => n || v > 0);
+    const row = (icon, label, control) => `<li class="flex items-center justify-between gap-gutter-sm min-h-[48px]">
+      <span class="flex items-center gap-gutter-sm min-w-0 flex-1"><span class="material-symbols-outlined text-[20px] shrink-0 ${C.primaryText}" aria-hidden="true">${icon}</span><span class="font-body text-body-md ${C.strong} leading-tight">${label}</span></span>${control}</li>`;
+    const toggle = (name, on) => `<input type="checkbox" name="${name}" ${on ? 'checked' : ''} class="w-5 h-5 rounded-sm border-light-outline dark:border-dark-outline text-light-primary focus:ring-light-primary">`;
+    return `
+      <article class="${C.card}">
+        <div class="flex items-start gap-gutter-sm p-gutter-md rounded ${status.tone}">
+          <span class="material-symbols-outlined text-[22px] shrink-0" aria-hidden="true">${status.icon}</span>
+          <p class="font-body text-body-md">${status.text}</p>
+        </div>
+        ${sup && !iosNeedsInstall && perm !== 'denied' ? (r.on && perm === 'granted'
+          ? `<div class="grid grid-cols-2 gap-gutter-sm">
+              <button type="button" data-action="rem-test" class="${C.btnOutline}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">notification_add</span>Testar</button>
+              <button type="button" data-action="rem-off" class="${C.btnOutline}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">notifications_paused</span>Desativar</button>
+            </div>`
+          : `<button type="button" data-action="rem-on" class="${C.btnPrimary}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">notifications_active</span>Ativar lembretes no celular</button>`) : ''}
+      </article>
+
+      <article class="${C.card}">
+        ${sectionHeader('O que avisar', 'Vale para as notificações e para a agenda')}
+        <form data-form="reminders" class="grid grid-cols-1 gap-gutter-sm">
+          <ul class="grid grid-cols-1 divide-y divide-light-outline-variant dark:divide-dark-outline-variant">
+            ${row('directions_boat', 'Embarque', remSelect('embark', r.embark === null ? 'off' : r.embark, [['off', 'Não avisar'], ...days(true, 'No dia')], 'Aviso de embarque'))}
+            ${row('home', 'Desembarque', remSelect('disembark', r.disembark === null ? 'off' : r.disembark, [['off', 'Não avisar'], ...days(true, 'No dia').slice(0, 4)], 'Aviso de desembarque'))}
+            ${row('badge', 'Documentos vencendo', remSelect('docs', r.docs === null ? 'off' : r.docs, [['off', 'Não avisar'], [7, '7 dias antes'], [15, '15 dias antes'], [30, '30 dias antes'], [45, '45 dias antes'], [60, '60 dias antes'], [90, '90 dias antes']], 'Aviso de documentos'))}
+            ${row('helicopter', 'Voos (1 dia antes)', toggle('flights', r.flights))}
+            ${row('task_alt', 'Tarefas com data (no dia)', toggle('tasks', r.tasks))}
+          </ul>
+          <button type="submit" class="${C.btnPrimary}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">save</span>Salvar</button>
+        </form>
+      </article>
+
+      ${r.on ? `<article class="${C.card}">
+        ${sectionHeader('Próximos avisos', '')}
+        <ul class="grid grid-cols-1 gap-gutter-xs">${next.map((ev) => `<li class="flex items-center justify-between gap-gutter-sm p-gutter-sm rounded bg-light-surface-container-low dark:bg-dark-surface-container">
+          <span class="min-w-0"><span class="block font-label text-label-lg ${C.strong} truncate">${esc(ev.title)}</span><span class="block font-body text-body-sm ${C.muted} truncate">${esc(ev.body)}</span></span>
+          <span class="shrink-0 font-mono text-mono-sm ${C.muted}">${E.formatBR(E.parseISO(ev.fire)).slice(0, 5)}</span>
+        </li>`).join('') || emptyRow('Nenhum aviso nos próximos meses.')}</ul>
+      </article>` : ''}
+
+      <article class="${C.card}">
+        ${sectionHeader('Lembretes na agenda do celular', 'Funciona sempre, até com o app fechado')}
+        <p class="font-body text-body-md ${C.strong}">Baixe o arquivo e abra no celular: os embarques, desembarques, voos e vencimentos entram na agenda com alarme às 9h do dia do aviso.</p>
+        <button type="button" data-action="rem-ics" class="${C.btnPrimary}"><span class="material-symbols-outlined text-[18px]" aria-hidden="true">calendar_add_on</span>Adicionar lembretes à agenda (.ics)</button>
+        <p class="font-body text-body-sm ${C.muted}">iPhone: abra o arquivo e toque em "Adicionar tudo". Google Agenda: importe pelo computador (Configurações → Importar); ele usa o alerta padrão da sua agenda. Se mudar a escala, baixe de novo.</p>
+      </article>`;
+  }
+
+  const ROUTES = { inicio: viewInicio, escala: viewEscala, folgas: viewFolgas, financas: viewFinancas, mais: viewMais, widget: viewWidget, documentos: viewDocumentos, voos: viewVoos, embarque: viewEmbarque, controle: viewControle, lembretes: viewLembretes };
   const ALIASES = { dashboard: 'inicio', comparador: 'folgas', '': 'inicio' };
-  const TITLES = { inicio: 'Início', escala: 'Escala', folgas: 'Folgas', financas: 'Finanças', mais: 'Mais', widget: 'Widget', documentos: 'Documentos', voos: 'Voos' };
+  const TITLES = { inicio: 'Início', escala: 'Escala', folgas: 'Folgas', financas: 'Finanças', mais: 'Mais', widget: 'Widget', documentos: 'Documentos', voos: 'Voos', embarque: 'Meu embarque', controle: 'Dobras e férias', lembretes: 'Lembretes' };
 
   function currentRoute() {
     const h = location.hash.replace(/^#/, '');
@@ -2574,7 +3163,7 @@ Script.complete();
     $('#view').innerHTML = ROUTES[route]();
     document.title = `${TITLES[route]} — EscalaOff`;
     document.querySelectorAll('.nav-link').forEach((a) => {
-      const active = a.dataset.route === (['widget', 'documentos', 'voos'].includes(route) ? 'mais' : route);
+      const active = a.dataset.route === (['widget', 'documentos', 'voos', 'embarque', 'controle', 'lembretes'].includes(route) ? 'mais' : route);
       a.className = `nav-link flex flex-col items-center justify-center gap-gutter-xs ${active
         ? 'text-light-primary dark:text-dark-primary'
         : 'text-light-on-surface-variant dark:text-dark-on-surface-variant hover:text-light-on-surface dark:hover:text-dark-on-surface'}`;
@@ -2626,11 +3215,12 @@ Script.complete();
         if (code === 'declined') { toast('Download cancelado'); return; }
         if (code === 'rate_limited') { toast('Aguarde um instante e tente de novo'); return; }
       }
+      if (content instanceof Blob) { toast('Para baixar este arquivo, abra o app em escalaoff.netlify.app'); return; }
       openTextDialog(label, `Não foi possível baixar aqui. Copie o conteúdo abaixo e salve como "${filename}".`, content);
       return;
     }
     try {
-      const blob = new Blob([content], { type: mime });
+      const blob = content instanceof Blob ? content : new Blob([content], { type: mime });
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
@@ -2746,6 +3336,7 @@ Script.complete();
       if (E.diffDays(E.parseISO(start), E.parseISO(end)) > 365) return toast('Use períodos de até 1 ano');
       const r = upsert('adjustments', fd, { type, start, end, hours: type === 'extra' ? hours : 0, note: String(fd.get('note') || '').trim().slice(0, 80) });
       ui.adjustOpen = false;
+      ui.ctlAdd = false;
       rerender();
       toast(`${ADJ_TYPES[type].label} ${r === 'adicionado' ? 'adicionada' : 'atualizada'}: escala recalculada`);
     },
@@ -2765,6 +3356,38 @@ Script.complete();
       ui.flightDraft = null;
       const r = upsert('flights', fd, data);
       toast(`Voo ${r === 'adicionado' ? 'cadastrado' : 'atualizado'}`);
+    },
+    'check-item'(fd) {
+      const text = String(fd.get('text') || '').trim().slice(0, 60);
+      if (!text) return toast('Escreva o item');
+      state.checklist.push({ id: uid(), group: CHECK_GROUPS[fd.get('group')] ? String(fd.get('group')) : 'antes', text });
+      save(); rerender(); toast('Item adicionado');
+      const i = document.querySelector('form[data-form="check-item"] input[name=text]');
+      if (i) i.focus({ preventScroll: true });
+    },
+    diary(fd) {
+      const text = String(fd.get('text') || '').trim().slice(0, 1000);
+      if (!text) return toast('Escreva a anotação');
+      const r = upsert('diary', fd, { date: String(fd.get('date')), unit: String(fd.get('unit') || '').trim().slice(0, 30), text });
+      toast(`Anotação ${r === 'adicionado' ? 'salva' : 'atualizada'}`);
+    },
+    control(fd) {
+      const dv = String(fd.get('dobraValue') || '').trim();
+      const hv = String(fd.get('hourValue') || '').trim();
+      const dobraValue = dv ? parseMoney(dv) : 0;
+      const hourValue = hv ? parseMoney(hv) : 0;
+      if (!Number.isFinite(dobraValue) || !Number.isFinite(hourValue)) return toast('Valor inválido, ex.: 850,00');
+      const ferias = Math.max(0, Math.min(90, parseInt(fd.get('ferias'), 10) || 0));
+      state.control = { ferias, dobraValue, hourValue };
+      save(); rerender(); toast('Valores salvos');
+    },
+    reminders(fd) {
+      const num = (k) => (fd.get(k) === 'off' || fd.get(k) == null ? null : Number(fd.get(k)));
+      state.reminders = Object.assign({}, REM_DEFAULT, state.reminders, {
+        embark: num('embark'), disembark: num('disembark'), docs: num('docs'),
+        flights: fd.get('flights') === 'on', tasks: fd.get('tasks') === 'on',
+      });
+      save(); rerender(); checkReminders(); toast('Lembretes salvos');
     },
     'day-task'(fd) {
       state.tasks.push({ id: uid(), title: String(fd.get('title')).trim(), date: ui.selectedDay, priority: 'media', done: false });
@@ -2948,6 +3571,55 @@ Script.complete();
         if (btn && !form.expires.value) openDatePicker(btn);
         return true;
       }
+      case 'check-reset':
+        state.checkDone = { key: checklistState().key, ids: [] };
+        save(); rerender(); toast('Checklist desmarcado');
+        return true;
+      case 'check-defaults': {
+        const have = new Set(state.checklist.map((c) => c.text.toLowerCase()));
+        DEFAULT_CHECKLIST.forEach((c) => { if (!have.has(c.text.toLowerCase())) state.checklist.push({ id: uid(), group: c.group, text: c.text }); });
+        save(); rerender(); toast('Itens sugeridos repostos');
+        return true;
+      }
+      case 'ctl-year':
+        ui.ctlYear = (ui.ctlYear || today().getFullYear()) + Number(el.dataset.delta);
+        rerender();
+        return true;
+      case 'ctl-add':
+        ui.ctlAdd = !ui.ctlAdd;
+        ui.editing = null;
+        rerender();
+        if (ui.ctlAdd) { const f = document.querySelector('form[data-form="adjust"]'); if (f) f.scrollIntoView({ behavior: 'smooth', block: 'center' }); }
+        return true;
+      case 'rem-on':
+        if (!notifySupported()) { toast('Este navegador não mostra notificações'); return true; }
+        Notification.requestPermission().then((perm) => {
+          if (perm !== 'granted') { rerender(); toast('Permissão negada. Use a opção da agenda.'); return; }
+          state.reminders = Object.assign({}, REM_DEFAULT, state.reminders, { on: true });
+          save(); rerender();
+          showNotification('Lembretes ativados', 'Você será avisado dos embarques, voos e documentos.', 'escalaoff-on', 'lembretes');
+          checkReminders();
+        });
+        return true;
+      case 'rem-off':
+        state.reminders = Object.assign({}, REM_DEFAULT, state.reminders, { on: false });
+        save(); rerender(); syncReminderCache(); toast('Lembretes desativados');
+        return true;
+      case 'rem-test': {
+        const ev = reminderEvents()[0];
+        showNotification(ev ? ev.title : 'EscalaOff', ev ? ev.body : 'As notificações estão funcionando.', 'escalaoff-teste', 'lembretes')
+          .then((ok) => toast(ok ? 'Notificação enviada' : 'Não foi possível notificar'));
+        return true;
+      }
+      case 'rem-ics':
+        saveFile('escalaoff-lembretes.ics', remindersICS(), 'text/calendar;charset=utf-8', 'Lembretes .ics');
+        return true;
+      case 'export-folgas-xlsx':
+        exportFolgasXlsx();
+        return true;
+      case 'export-folgas-png':
+        exportFolgasPng();
+        return true;
       case 'radar-refresh':
         loadRadar(true);
         rerender();
@@ -3004,6 +3676,12 @@ Script.complete();
       const count = $('#pending-count');
       if (count) count.textContent = plural(pendingTasks().length, 'pendente', 'pendentes');
       renderHeader();
+    } else if (el.dataset.action === 'toggle-check') {
+      const ck = checklistState();
+      const ids = el.checked ? [...new Set([...ck.done, el.dataset.id])] : ck.done.filter((x) => x !== el.dataset.id);
+      state.checkDone = { key: ck.key, ids };
+      save(); rerender();
+      if (el.checked && ids.length === ck.total) toast('Tudo pronto para o embarque!');
     } else if (el.dataset.action === 'toggle-participant') {
       const all = participants();
       selectedParticipants(all);
@@ -3222,6 +3900,7 @@ Script.complete();
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState !== 'visible') return;
     if (E.toISO(today()) !== lastDay) { lastDay = E.toISO(today()); rerender(); }
+    checkReminders();
     if (cloud.ref && !cloud.writing) pullCloud().catch(() => {});
   });
 
@@ -3245,6 +3924,7 @@ Script.complete();
   })();
 
   render();
+  setTimeout(checkReminders, 2000);
 
   // Recursos do claude.ai carregam depois da primeira tela.
   if (viewer()) {
