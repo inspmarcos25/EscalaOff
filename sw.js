@@ -1,5 +1,5 @@
 /* EscalaOff — funcionamento offline. Rede primeiro (para receber atualizações), cache como reserva. */
-const CACHE = 'escalaoff-v7';
+const CACHE = 'escalaoff-v8';
 const SHELL = ['./', './index.html', './css/app.css', './js/engine.js', './js/app.js', './manifest.webmanifest', './icon.svg', './icons/icon-192.png'];
 
 self.addEventListener('install', (e) => {

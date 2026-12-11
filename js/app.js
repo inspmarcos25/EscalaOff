@@ -1589,11 +1589,23 @@
             <tbody>${body}${together}</tbody>
           </table>
         </div>
-        <div class="flex flex-wrap items-center gap-x-gutter-md gap-y-gutter-xs">
-          ${[['EMB', 'Embarque'], ['E', 'Embarcado'], ['DSB', 'Desembarque'], ['FER', 'Férias'], ['HTL', 'Hotel'], ['DOB', 'Dobra']].map(([k, l]) => `<span class="flex items-center gap-gutter-xs"><span class="px-1 rounded-sm font-label text-[10px] ${CODE_CLS[k]}">${k}</span><span class="font-label text-label-sm ${C.muted}">${l}</span></span>`).join('')}
-          <span class="flex items-center gap-gutter-xs"><span class="w-4 h-3 rounded-sm border ${C.divider}"></span><span class="font-label text-label-sm ${C.muted}">Em branco = folga</span></span>
+        <div class="rounded p-gutter-sm bg-light-surface-container-low dark:bg-dark-surface-container border ${C.divider}">
+          <p class="font-label text-label-sm ${C.muted} mb-gutter-xs">Legenda</p>
+          <ul class="grid grid-cols-2 min-[460px]:grid-cols-3 gap-x-gutter-md gap-y-gutter-sm">
+            ${[['EMB', 'Embarque'], ['E', 'Embarcado'], ['DSB', 'Desembarque'], ['FER', 'Férias'], ['HTL', 'Hotel'], ['DOB', 'Dobra'], ['', 'Folga']].map(([k, l]) => `<li class="flex items-center gap-gutter-sm min-w-0">
+              <span class="w-10 h-6 shrink-0 rounded-sm flex items-center justify-center font-label text-[11px] ${k ? CODE_CLS[k] : 'bg-light-surface-container-lowest dark:bg-dark-surface-container-low border ' + C.divider}" aria-hidden="true">${k}</span>
+              <span class="font-body text-body-sm ${C.strong} truncate">${l}${k ? '' : ` <span class="${C.muted}">(em branco)</span>`}</span>
+            </li>`).join('')}
+            <li class="flex items-center gap-gutter-sm min-w-0">
+              <span class="w-10 h-6 shrink-0 rounded-sm flex items-center justify-center ${STATUS.FOLGA.badge}" aria-hidden="true"><span class="material-symbols-outlined text-[16px]">check</span></span>
+              <span class="font-body text-body-sm ${C.strong} truncate">Todos livres</span>
+            </li>
+          </ul>
         </div>
-        <p class="font-body text-body-sm ${C.muted} flex items-center gap-gutter-xs"><span class="material-symbols-outlined text-[16px]" aria-hidden="true">swipe</span>Arraste a tabela para o lado para ver mais dias. Toque em um dia para ver quem está livre.</p>`;
+        <p class="font-body text-body-sm ${C.muted} flex items-start gap-gutter-sm">
+          <span class="material-symbols-outlined text-[18px] shrink-0" aria-hidden="true">swipe</span>
+          <span>Arraste a tabela para o lado para ver mais dias. Toque em um dia para ver quem está livre.</span>
+        </p>`;
     }
 
     // ---- Detalhe do dia tocado ----
